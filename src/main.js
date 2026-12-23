@@ -1,0 +1,244 @@
+import * as THREE from 'three';
+import { buildSUV } from './car.js';
+import { skyTexture, radialSprite, plateTexture } from './textures.js';
+import { buildBlock, LAYOUT } from './block.js';
+import { Vehicle } from './vehicle.js';
+import { ChaseCamera } from './chase.js';
+
+const params = new URLSearchParams(location.search);
+const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+const savedQ = (() => { try { return localStorage.getItem('ned-quality'); } catch { return null; } })();
+let quality = params.get('q') || savedQ || (isTouch || Math.min(innerWidth, innerHeight) < 500 ? 'low' : 'high');
+const low = quality === 'low';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !low, powerPreference: 'high-performance' });
+const BASE_PR = low ? Math.min(devicePixelRatio, 1.25) : Math.min(devicePixelRatio, 1.5);
+let pixelRatio = BASE_PR;
+renderer.setPixelRatio(pixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap; // softens the stair-stepped shadow edges
+renderer.shadowMap.autoUpdate = false; // static shadows redrawn only when something moves
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.02;
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+const sky = skyTexture();
+scene.environment = pmrem.fromEquirectangular(sky).texture;
+scene.environmentIntensity = 0.85;
+scene.background = sky;
+scene.fog = new THREE.Fog(0xd8c2a6, low ? 70 : 100, low ? 210 : 280);
+const camera = new THREE.PerspectiveCamera(innerHeight > innerWidth ? 68 : 55, innerWidth / innerHeight, 0.1, 600);
+
+// late-afternoon sun, low and warm
+const sun = new THREE.DirectionalLight(0xffc890, 3.4);
+sun.position.set(-45, 30, 22); sun.castShadow = true;
+const SM = low ? 1024 : 2048;
+sun.shadow.mapSize.set(SM, SM);
+Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 1, far: 160 });
+sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.035;
+scene.add(sun, sun.target);
+scene.add(new THREE.HemisphereLight(0x8ea9d0, 0x5a4a38, 0.75));
+
+const block = buildBlock(scene, { seed: Number(params.get('seed')) || 1907, quality });
+
+const materials = {
+  paint: new THREE.MeshPhysicalMaterial({ color: 0xbcc1c6, metalness: 0.62, roughness: 0.28, clearcoat: 1.0, clearcoatRoughness: 0.06 }),
+  well: new THREE.MeshStandardMaterial({ color: 0x0c0c0d, roughness: 0.95 }),
+  plastic: new THREE.MeshStandardMaterial({ color: 0x1d1e20, roughness: 0.7 }),
+  chrome: new THREE.MeshStandardMaterial({ color: 0xd8dcde, metalness: 1.0, roughness: 0.18 }),
+  glass: new THREE.MeshPhysicalMaterial({ color: 0x1b262c, metalness: 0.0, roughness: 0.04, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide, envMapIntensity: 1.6 }),
+  headlamp: new THREE.MeshPhysicalMaterial({ color: 0xe8f0f4, metalness: 0.0, roughness: 0.02, clearcoat: 1, clearcoatRoughness: 0.02, envMapIntensity: 1.2, transparent: true, opacity: 0.16, depthWrite: false }),
+  lampHousing: new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.35, metalness: 0.3 }),
+  projector: new THREE.MeshStandardMaterial({ color: 0xf4f7fa, metalness: 0.2, roughness: 0.1, emissive: 0xdfe8f0, emissiveIntensity: 0.9 }),
+  reverseLamp: new THREE.MeshPhysicalMaterial({ color: 0xe4e8ea, roughness: 0.12, clearcoat: 1 }),
+  plate: new THREE.MeshStandardMaterial({ map: plateTexture(), roughness: 0.5 }),
+  taillamp: new THREE.MeshPhysicalMaterial({ color: 0x8e1216, metalness: 0.1, roughness: 0.15, clearcoat: 1 }),
+  amber: new THREE.MeshPhysicalMaterial({ color: 0xd97a1c, roughness: 0.2, clearcoat: 1 }),
+  tire: new THREE.MeshStandardMaterial({ color: 0x151516, roughness: 0.9 }),
+  rim: new THREE.MeshStandardMaterial({ color: 0xb0b4b8, metalness: 0.9, roughness: 0.3 }),
+};
+const carModel = buildSUV(materials, low ? 'low' : 'high');
+scene.add(carModel);
+const vehicle = new Vehicle(carModel);
+const chase = new ChaseCamera(camera);
+
+// contact shadow blob under the car
+const blob = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 5.4), new THREE.MeshBasicMaterial({ map: radialSprite('rgba(0,0,0,0.5)'), transparent: true, depthWrite: false }));
+blob.rotation.x = -Math.PI / 2; blob.position.y = 0.015; scene.add(blob);
+
+// ---------- input ----------
+const keys = new Set();
+const touch = { steer: 0, throttle: 0, brake: 0 };
+addEventListener('keydown', (e) => {
+  keys.add(e.code);
+  if (e.code === 'KeyR') resetCar();
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+
+const touchUI = document.getElementById('touch');
+if (isTouch || params.get('touch') === '1') { touchUI.hidden = false; document.body.classList.add('is-touch'); }
+const wheel = document.getElementById('wheel'), rim = wheel.querySelector('.wheel-rim');
+let wheelPointer = null, wheelStartX = 0;
+wheel.addEventListener('pointerdown', (e) => { wheelPointer = e.pointerId; wheelStartX = e.clientX; wheel.setPointerCapture(e.pointerId); });
+wheel.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== wheelPointer) return;
+  const dx = e.clientX - wheelStartX;
+  touch.steer = THREE.MathUtils.clamp(dx / 70, -1, 1);
+  rim.style.transform = `rotate(${touch.steer * 110}deg)`;
+});
+const wheelRelease = (e) => { if (e.pointerId !== wheelPointer) return; wheelPointer = null; touch.steer = 0; rim.style.transform = 'rotate(0deg)'; };
+wheel.addEventListener('pointerup', wheelRelease); wheel.addEventListener('pointercancel', wheelRelease);
+for (const [id, key] of [['gas', 'throttle'], ['brake', 'brake']]) {
+  const el = document.getElementById(id);
+  const on = (e) => { e.preventDefault(); el.classList.add('down'); touch[key] = 1; try { el.setPointerCapture(e.pointerId); } catch {} };
+  const off = () => { el.classList.remove('down'); touch[key] = 0; };
+  el.addEventListener('pointerdown', on); el.addEventListener('pointerup', off); el.addEventListener('pointercancel', off); el.addEventListener('lostpointercapture', off);
+}
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+function readInput() {
+  let steer = 0, throttle = 0, brake = 0;
+  if (keys.has('ArrowLeft') || keys.has('KeyA')) steer -= 1;
+  if (keys.has('ArrowRight') || keys.has('KeyD')) steer += 1;
+  if (keys.has('ArrowUp') || keys.has('KeyW')) throttle = 1;
+  if (keys.has('ArrowDown') || keys.has('KeyS')) brake = 1;
+  if (touch.steer) steer = touch.steer;
+  throttle = Math.max(throttle, touch.throttle); brake = Math.max(brake, touch.brake);
+  if (autopilot.override) return autopilot.override;
+  if (autopilot.active) return autopilot.input;
+  return { steer, throttle, brake };
+}
+
+const colliders = block.colliders;
+// world boundary: keep the car on the drivable area loosely (outer grass edge)
+const B = LAYOUT.bound;
+colliders.push({ type: 'box', x: 0, z: B, hw: B, hd: 1 }, { type: 'box', x: 0, z: -B, hw: B, hd: 1 }, { type: 'box', x: B, z: 0, hw: 1, hd: B }, { type: 'box', x: -B, z: 0, hw: 1, hd: B });
+
+function resetCar() { vehicle.reset(2.2, -44, 0); chase.snap(vehicle); shadowDirty = true; }
+document.getElementById('reset').addEventListener('click', (e) => { resetCar(); e.currentTarget.blur(); });
+const qBtn = document.getElementById('quality');
+qBtn.textContent = 'Detail: ' + (low ? 'low' : 'high');
+qBtn.addEventListener('click', () => {
+  const next = low ? 'high' : 'low';
+  try { localStorage.setItem('ned-quality', next); } catch {}
+  const u = new URL(location.href); u.searchParams.set('q', next); location.href = u.toString();
+});
+
+// ---------- autopilot: scripted loop around the block, same every run ----------
+const route = [
+  [2.2, -44], [2.2, 40], [2.2, 56], [6, 63.5], [14, 64.5], [33, 64.5], [37, 60], [37, 40], [37, 0], [37, -40], [37, -60],
+  [33, -64.5], [14, -64.5], [6, -63.5], [2.2, -56], [2.2, -44],
+];
+const autopilot = { active: params.get('auto') === '1', input: { steer: 0, throttle: 0, brake: 0 }, idx: 1, log: [], done: false, time: 0 };
+function autopilotStep(dt) {
+  if (!autopilot.active || autopilot.done) return;
+  autopilot.time += dt;
+  const tgt = route[autopilot.idx];
+  const dx = tgt[0] - vehicle.x, dz = tgt[1] - vehicle.z;
+  if (Math.hypot(dx, dz) < 5.0) {
+    autopilot.idx++;
+    if (autopilot.idx >= route.length) { autopilot.done = true; autopilot.input = { steer: 0, throttle: 0, brake: 1 }; return; }
+  }
+  const t = route[Math.min(autopilot.idx, route.length - 1)];
+  const want = Math.atan2(t[0] - vehicle.x, t[1] - vehicle.z);
+  let err = want - vehicle.heading;
+  while (err > Math.PI) err -= 2 * Math.PI; while (err < -Math.PI) err += 2 * Math.PI;
+  const steer = THREE.MathUtils.clamp(-err * 1.6, -1, 1);
+  const turning = Math.abs(err) > 0.35;
+  const cruise = turning ? 6.0 : 11.0;
+  autopilot.input = { steer, throttle: vehicle.speed < cruise ? 1 : 0, brake: vehicle.speed > cruise + 1.5 ? 0.6 : 0 };
+}
+
+// ---------- review cameras ----------
+const fixedCams = {
+  chase: null,
+  street: { pos: [3.0, 2.4, -34], look: [-2, 2.2, 0] },
+  suv: { pos: [5.4, 1.9, -38.6], look: [2.2, 0.9, -44] },
+  reverse: { pos: [-3.0, 2.6, 30], look: [2, 2, 0] },
+  top: { pos: [0, 150, 0.1], look: [0, 0, 0] },
+};
+const fixed = params.get('cam');
+
+// clay check
+if (params.get('clay') === '1') {
+  const cm = new THREE.MeshStandardMaterial({ color: 0xb8b4ae, roughness: 0.85 });
+  scene.traverse(o => { if ((o.isMesh || o.isInstancedMesh) && o !== blob) o.material = cm; });
+  scene.background = new THREE.Color(0x8f9aa6);
+}
+
+// ---------- loop ----------
+const timer = new THREE.Timer(); timer.connect(document);
+let shadowDirty = true, lastShadowPos = new THREE.Vector3(999, 0, 999);
+let fpsAcc = 0, fpsN = 0, govTimer = 0;
+const speedEl = document.getElementById('speed');
+const fpsEl = document.getElementById('fps');
+const showFps = params.get('fps') === '1';
+if (showFps) fpsEl.hidden = false;
+let shadowRedraws = 0;
+const stats = { frames: 0, fps: 0, minFps: 999, collisions: 0 };
+let prevHit = 0;
+
+resetCar();
+function frame(forcedDt, draw = true) {
+  timer.update();
+  const dt = forcedDt ?? Math.min(Math.max(timer.getDelta(), 0), 0.05);
+  autopilotStep(dt);
+  const input = readInput();
+  // fixed physics substeps for stability
+  const steps = 2, h = dt / steps;
+  for (let i = 0; i < steps; i++) vehicle.update(h, input, colliders);
+  if (vehicle.hit && !prevHit) stats.collisions++;
+  prevHit = vehicle.hit; vehicle.hit = 0;
+
+  if (fixed && fixedCams[fixed]) {
+    camera.position.set(...fixedCams[fixed].pos); camera.lookAt(...fixedCams[fixed].look);
+  } else {
+    chase.update(dt, vehicle, block.occluders);
+  }
+  blob.position.set(vehicle.x, 0.015, vehicle.z); blob.rotation.z = -vehicle.heading;
+
+  // sun shadow frustum follows the car; redraw static shadows only when the car moved enough
+  if (vehicle.model.position.distanceTo(lastShadowPos) > (low ? 0.35 : 0.08)) {
+    sun.position.set(vehicle.x - 45, 30, vehicle.z + 22); sun.target.position.set(vehicle.x, 0, vehicle.z);
+    shadowDirty = true; lastShadowPos.copy(vehicle.model.position);
+  }
+  if (shadowDirty) { renderer.shadowMap.needsUpdate = true; shadowDirty = false; shadowRedraws++; }
+
+  if (draw) renderer.render(scene, camera);
+
+  // frame rate + resolution governor
+  stats.frames++;
+  fpsAcc += dt; fpsN++; govTimer += dt;
+  if (fpsAcc >= 0.5) {
+    stats.fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
+    if (showFps) fpsEl.textContent = `${Math.round(stats.fps)} fps · ${quality} · pr ${pixelRatio.toFixed(2)}`;
+    if (stats.frames > 60) stats.minFps = Math.min(stats.minFps, stats.fps);
+  }
+  if (govTimer > 2) {
+    govTimer = 0;
+    if (stats.fps < 27 && pixelRatio > 0.6) { pixelRatio = Math.max(0.6, pixelRatio - 0.15); renderer.setPixelRatio(pixelRatio); renderer.setSize(innerWidth, innerHeight); }
+    else if (stats.fps > 55 && pixelRatio < BASE_PR) { pixelRatio = Math.min(BASE_PR, pixelRatio + 0.1); renderer.setPixelRatio(pixelRatio); renderer.setSize(innerWidth, innerHeight); }
+  }
+  speedEl.textContent = String(Math.round(Math.abs(vehicle.speed) * 3.6));
+}
+renderer.setAnimationLoop(() => { if (!window.__manual) frame(); });
+// deterministic stepping for automated tests: window.sim(seconds, input)
+window.sim = (seconds, input = null, step = 1 / 60) => { autopilot.override = input; window.__manual = true; const n = Math.round(seconds / step); for (let i = 0; i < n; i++) frame(step, false); };
+window.draw = () => { renderer.shadowMap.needsUpdate = true; renderer.render(scene, camera); };
+
+function onResize() {
+  const portrait = innerHeight > innerWidth;
+  camera.aspect = innerWidth / innerHeight;
+  camera.fov = portrait ? 68 : 55;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+addEventListener('resize', onResize); onResize();
+
+Object.defineProperties(window, { pixelRatio: { get: () => pixelRatio }, shadowRedraws: { get: () => shadowRedraws } });
+Object.assign(window, { renderer, scene, camera, vehicle, block, chase, autopilot, stats, resetCar, quality });
+document.getElementById('loading').hidden = true; window.__ready = true;

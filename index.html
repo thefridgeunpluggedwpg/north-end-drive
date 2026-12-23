@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<link rel="icon" href="data:,">
+<meta name="theme-color" content="#1b1a17">
+<title>North End Drive (prototype)</title>
+<link rel="stylesheet" href="./style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <div class="plate" id="title"><span class="plate-name">North End Drive</span><span class="plate-sub">prototype</span></div>
+  <div class="gauge" id="gauge" aria-hidden="true"><span id="speed">0</span><small>km/h</small></div>
+  <div class="topbtns">
+    <button id="reset" class="tag" type="button">Reset</button>
+    <button id="quality" class="tag" type="button">Detail: high</button>
+  </div>
+  <div id="touch" class="touch" hidden>
+    <div class="wheel" id="wheel"><div class="wheel-rim"><div class="wheel-spoke"></div><i class="wheel-mark"></i></div></div>
+    <div class="pedals">
+      <button class="pedal brake" id="brake" type="button"><span>Brake</span><i></i><i></i><i></i></button>
+      <button class="pedal gas" id="gas" type="button"><span>Gas</span><i></i><i></i><i></i></button>
+    </div>
+  </div>
+  <div class="fps" id="fps" hidden></div>
+  <p class="hint" id="hint">Arrow keys or WASD to drive. R resets.</p>
+</div>
+<div id="loading">Loading the block…</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
