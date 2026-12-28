@@ -19,6 +19,10 @@ export const LAYOUT = {
   lotFront: 13.2,         // front wall of houses
   lotPitch: 15.0,
   bound: 92,
+  boundX: 124,            // expanded play area (neighbourhood.js) east-west limit
+  boundZ: 214,            // expanded play area north-south limit
+  sideX: 74,              // parallel streets either side of the main street
+  outerCrossZ: 193.5,     // next cross streets north and south
 };
 
 // ---------- geometry bucket: collect parts per material, remember metre UVs ----------
@@ -136,9 +140,9 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
   const B = new Bucket();
 
   // ---------- ground ----------
-  const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(L.bound * 2 + 60, L.bound * 2 + 60), matGrass);
+  const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(L.boundX * 2 + 60, L.boundZ * 2 + 60), matGrass);
   groundPlane.rotation.x = -Math.PI / 2; groundPlane.position.y = -0.01; groundPlane.receiveShadow = true;
-  grass.repeat.set(L.bound / 2, L.bound / 2);
+  grass.repeat.set(L.boundX / 2, L.boundZ / 2);
   group.add(groundPlane);
 
   // roads: main street, two cross streets, two back lanes. All flat at y=0.
@@ -502,7 +506,7 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
   const cardGeo = new THREE.PlaneGeometry(1, 1);
   const cardsPerTree = low ? 5 : 9;
   const leafMat = new THREE.MeshStandardMaterial({ userData: { surf: 'leaf' }, map: leafA, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.9 });
-  const cards = new THREE.InstancedMesh(cardGeo, leafMat, treeSpots.length * cardsPerTree);
+  const cards = new THREE.InstancedMesh(cardGeo, leafMat, treeSpots.length * (cardsPerTree + (low ? 3 : 4)));
   cards.castShadow = !low;
   let ci2 = 0;
   const dummy = new THREE.Object3D();
@@ -521,22 +525,38 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
     const top = new THREE.Vector3(t.x + t.lean * trunkH, base.y + trunkH, t.z + t.lean * 0.5 * trunkH);
     branch(base, top, 0.19 * t.s, 0.11 * t.s);
     colliders.push({ type: 'circle', x: t.x, z: t.z, r: 0.22 });
-    const crownC = new THREE.Vector3(top.x, top.y + 1.5 * t.s * t.wide, top.z);
+    // canopy raised so the leaf cards sit over the branch tips instead of below them
+    const crownC = new THREE.Vector3(top.x, top.y + 2.05 * t.s * t.wide, top.z);
+    const tips = [];
     const nb = low ? 3 : 4;
     for (let b = 0; b < nb; b++) {
       const a = t.r * 6.28 + (b / nb) * Math.PI * 2 + rngTree.range(-0.3, 0.3);
       const from = new THREE.Vector3().lerpVectors(base, top, rngTree.range(0.62, 0.9));
       const to = new THREE.Vector3(top.x + Math.cos(a) * 1.3 * t.s * t.wide, top.y + rngTree.range(1.0, 2.0) * t.s, top.z + Math.sin(a) * 1.3 * t.s * t.wide);
       branch(from, to, 0.08 * t.s, 0.035 * t.s);
+      tips.push(to);
     }
     const nCards = t.thin ? Math.max(3, cardsPerTree - 3) : cardsPerTree;
+    // leaf cards ~1.8x larger than before: fuller, lush crowns
+    const LEAF = 1.8;
     for (let k = 0; k < cardsPerTree; k++) {
       if (k >= nCards) { dummy.scale.set(0.0001, 0.0001, 0.0001); dummy.position.set(0, -10, 0); dummy.updateMatrix(); cards.setMatrixAt(ci2++, dummy.matrix); continue; }
       const a = (k / nCards) * Math.PI + t.r * 3;
-      const rr = 2.9 * t.s * t.wide * rngTree.range(0.7, 1.0);
-      dummy.position.set(crownC.x + rngTree.range(-0.6, 0.6), crownC.y + rngTree.range(-0.5, 0.7) * t.tall, crownC.z + rngTree.range(-0.6, 0.6));
+      const rr = 2.9 * t.s * t.wide * rngTree.range(0.7, 1.0) * LEAF;
+      dummy.position.set(crownC.x + rngTree.range(-0.6, 0.6), crownC.y + rngTree.range(-0.35, 0.75) * t.tall, crownC.z + rngTree.range(-0.6, 0.6));
       dummy.rotation.set(rngTree.range(-0.35, 0.35), a, rngTree.range(-0.25, 0.25));
       dummy.scale.set(rr, rr * (0.75 + 0.35 * t.tall), 1);
+      dummy.updateMatrix();
+      cards.setMatrixAt(ci2++, dummy.matrix);
+    }
+    // one leaf cluster wrapped around each branch tip so no bare branch sticks out into empty air
+    for (let b = 0; b < (low ? 3 : 4); b++) {
+      const tip = tips[b];
+      if (!tip) { dummy.scale.set(0.0001, 0.0001, 0.0001); dummy.position.set(0, -10, 0); dummy.updateMatrix(); cards.setMatrixAt(ci2++, dummy.matrix); continue; }
+      const rr = 2.5 * t.s * t.wide * LEAF * rngTree.range(0.9, 1.05);
+      dummy.position.set(crownC.x + (tip.x - top.x) * 0.75, Math.max(tip.y + 0.45 * t.s, crownC.y + 0.1 * t.s), crownC.z + (tip.z - top.z) * 0.75);
+      dummy.rotation.set(rngTree.range(-0.3, 0.3), t.r * 3 + b * 0.8 + 0.4, rngTree.range(-0.2, 0.2));
+      dummy.scale.set(rr, rr * 0.9, 1);
       dummy.updateMatrix();
       cards.setMatrixAt(ci2++, dummy.matrix);
     }
@@ -629,13 +649,14 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
       B.add(garageDoor, boxAt(0.05, 2.0, 2.6, s * (L.laneX - L.laneHalf - 0.37), 1.0, gz + rngFar.range(-1, 1)));
     }
     // row of houses on the far side of each back lane, facing the lane
-    for (let z = zA - 14; z < zB + 16; z += 14.5) {
+    // (replaced by the detailed neighbourhood blocks in neighbourhood.js)
+    for (let z = zA - 14; false && z < zB + 16; z += 14.5) {
       const w = rngFar.range(6.5, 8.5), d = rngFar.range(9, 11), wallH = rngFar.range(3.0, 5.6);
       const hx = s * (L.laneX + L.laneHalf + 6 + d / 2), hz = z + rngFar.range(-1, 1);
       simpleHouse(hx, hz, 0, d, w, wallH, rngFar.range(1.8, 2.8), rngFar.pick(farSidings));
     }
-    // houses beyond the cross streets
-    for (const sz of [-1, 1]) for (let k = 0; k < 4; k++) {
+    // houses beyond the cross streets (replaced by neighbourhood.js)
+    for (const sz of [-1, 1]) for (let k = 0; false && k < 4; k++) {
       const w = rngFar.range(6.5, 8.5), d = rngFar.range(9, 11), wallH = rngFar.range(3.2, 5.8);
       const hx = s * (L.roadHalf + 9 + d / 2), hz = sz * (L.crossZ + L.crossHalf + 8 + w / 2 + k * 14.5);
       simpleHouse(hx, hz, 0, d, w, wallH, rngFar.range(1.8, 2.8), rngFar.pick(farSidings));

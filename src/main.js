@@ -5,6 +5,7 @@ import { buildBlock, LAYOUT } from './block.js';
 import { Vehicle } from './vehicle.js';
 import { ChaseCamera } from './chase.js';
 import { applyPolish } from './polish.js';
+import { buildNeighbourhood } from './neighbourhood.js';
 
 const params = new URLSearchParams(location.search);
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
@@ -43,6 +44,7 @@ scene.add(sun, sun.target);
 scene.add(new THREE.HemisphereLight(0x8ea9d0, 0x5a4a38, 0.75));
 
 const block = buildBlock(scene, { seed: Number(params.get('seed')) || 1907, quality });
+const hood = buildNeighbourhood(scene, block, { seed: Number(params.get('seed')) || 1907, quality });
 
 const materials = {
   paint: new THREE.MeshPhysicalMaterial({ color: 0xbcc1c6, metalness: 0.62, roughness: 0.28, clearcoat: 1.0, clearcoatRoughness: 0.06 }),
@@ -143,8 +145,8 @@ function readInput() {
 
 const colliders = block.colliders;
 // world boundary: keep the car on the drivable area loosely (outer grass edge)
-const B = LAYOUT.bound;
-colliders.push({ type: 'box', x: 0, z: B, hw: B, hd: 1 }, { type: 'box', x: 0, z: -B, hw: B, hd: 1 }, { type: 'box', x: B, z: 0, hw: 1, hd: B }, { type: 'box', x: -B, z: 0, hw: 1, hd: B });
+const BX = LAYOUT.boundX, BZ = LAYOUT.boundZ;
+colliders.push({ type: 'box', x: 0, z: BZ, hw: BX + 2, hd: 1 }, { type: 'box', x: 0, z: -BZ, hw: BX + 2, hd: 1 }, { type: 'box', x: BX, z: 0, hw: 1, hd: BZ + 2 }, { type: 'box', x: -BX, z: 0, hw: 1, hd: BZ + 2 });
 
 function resetCar() { vehicle.reset(2.2, -44, 0); chase.snap(vehicle); shadowDirty = true; }
 document.getElementById('reset').addEventListener('click', (e) => { resetCar(); e.currentTarget.blur(); });
@@ -342,5 +344,5 @@ if (screen.orientation && screen.orientation.addEventListener) screen.orientatio
 if (window.visualViewport) visualViewport.addEventListener('resize', onResize);
 
 Object.defineProperties(window, { pixelRatio: { get: () => pixelRatio }, shadowRedraws: { get: () => shadowRedraws } });
-Object.assign(window, { renderer, scene, camera, vehicle, block, chase, autopilot, stats, resetCar, quality });
+Object.assign(window, { renderer, scene, camera, vehicle, block, hood, chase, autopilot, stats, resetCar, quality });
 document.getElementById('loading').hidden = true; window.__ready = true;
