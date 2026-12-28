@@ -240,6 +240,58 @@ renderer.setAnimationLoop(() => { if (!window.__manual) frame(); });
 window.sim = (seconds, input = null, step = 1 / 60) => { autopilot.override = input; window.__manual = true; const n = Math.round(seconds / step); for (let i = 0; i < n; i++) frame(step, false); };
 window.draw = () => { renderer.shadowMap.needsUpdate = true; renderFrame(); };
 
+
+// ---------- full screen toggle (same riveted tag as Reset/Detail) ----------
+const fsBtn = document.getElementById('fullscreen');
+const fsNote = document.getElementById('fsnote');
+const fsRoot = document.documentElement;
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+const fsRequest = fsRoot.requestFullscreen || fsRoot.webkitRequestFullscreen;
+const fsExit = document.exitFullscreen || document.webkitExitFullscreen;
+const fsSupported = typeof fsRequest === 'function' && (document.fullscreenEnabled ?? document.webkitFullscreenEnabled ?? true);
+let fsNoteTimer = 0;
+function showFsNote(msg) {
+  clearTimeout(fsNoteTimer);
+  fsNote.textContent = msg; fsNote.hidden = false; fsNote.classList.remove('fade');
+  fsNoteTimer = setTimeout(() => { fsNote.classList.add('fade'); fsNoteTimer = setTimeout(() => { fsNote.hidden = true; }, 450); }, 2600);
+}
+function syncFsButton() {
+  const on = !!fsElement();
+  fsBtn.textContent = on ? 'Exit full' : 'Full screen';
+  fsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  fsBtn.setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
+}
+if (!fsSupported) {
+  // e.g. iPhone Safari tabs: no element Fullscreen API. Keep the tag, explain on tap, offer Add to Home Screen.
+  fsBtn.classList.add('fs-unsupported');
+}
+fsBtn.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  try {
+    if (fsElement()) {
+      if (typeof fsExit === 'function') { const r = fsExit.call(document); if (r && r.then) r.then(syncFsSoon, () => {}); else syncFsSoon();
+      }
+      return;
+    }
+    if (!fsSupported) {
+      const standalone = navigator.standalone === true || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches;
+      showFsNote(standalone ? 'Already running full screen.' : 'Full screen isn\u2019t available in this browser. Add to Home Screen to play without browser bars.');
+      return;
+    }
+    const r = fsRequest.call(fsRoot, { navigationUI: 'hide' });
+    if (r && r.then) r.then(syncFsSoon, () => showFsNote('Full screen was blocked by the browser.')); else syncFsSoon();
+  } catch {
+    showFsNote('Full screen isn\u2019t available in this browser.');
+  }
+});
+// some browsers fire fullscreenchange before fullscreenElement updates: sync now and again shortly after
+function syncFsSoon() { syncFsButton(); scheduleResize(); setTimeout(() => { syncFsButton(); onResize(); }, 120); setTimeout(syncFsButton, 400); }
+document.addEventListener('fullscreenchange', syncFsSoon);
+document.addEventListener('webkitfullscreenchange', syncFsSoon);
+document.addEventListener('fullscreenerror', () => showFsNote('Full screen was blocked by the browser.'));
+document.addEventListener('webkitfullscreenerror', () => showFsNote('Full screen was blocked by the browser.'));
+syncFsButton();
+
 function onResize() {
   const portrait = innerHeight > innerWidth;
   camera.aspect = innerWidth / innerHeight;
@@ -248,6 +300,16 @@ function onResize() {
   renderer.setSize(innerWidth, innerHeight);
 }
 addEventListener('resize', onResize); onResize();
+// fullscreen / orientation changes can settle a frame or two late on phones: resize now and again shortly after
+let resizeTimers = [];
+function scheduleResize() {
+  onResize();
+  resizeTimers.forEach(clearTimeout);
+  resizeTimers = [60, 250, 600].map((t) => setTimeout(onResize, t));
+}
+addEventListener('orientationchange', scheduleResize);
+if (screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener('change', scheduleResize);
+if (window.visualViewport) visualViewport.addEventListener('resize', onResize);
 
 Object.defineProperties(window, { pixelRatio: { get: () => pixelRatio }, shadowRedraws: { get: () => shadowRedraws } });
 Object.assign(window, { renderer, scene, camera, vehicle, block, chase, autopilot, stats, resetCar, quality });

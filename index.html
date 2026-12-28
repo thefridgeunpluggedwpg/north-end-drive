@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <link rel="icon" href="data:,">
 <meta name="theme-color" content="#1b1a17">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>North End Drive (prototype)</title>
 <link rel="stylesheet" href="./style.css">
 <script type="importmap">
@@ -19,6 +22,7 @@
   <div class="topbtns">
     <button id="reset" class="tag" type="button">Reset</button>
     <button id="quality" class="tag" type="button">Detail: high</button>
+    <button id="fullscreen" class="tag" type="button" aria-pressed="false">Full screen</button>
   </div>
   <div id="touch" class="touch" hidden>
     <div class="wheel" id="wheel"><div class="wheel-rim"><div class="wheel-spoke"></div><i class="wheel-mark"></i></div></div>
@@ -28,6 +32,7 @@
     </div>
   </div>
   <div class="fps" id="fps" hidden></div>
+  <p class="fsnote" id="fsnote" role="status" hidden></p>
   <p class="hint" id="hint">Arrow keys or WASD to drive. R resets.</p>
 </div>
 <div id="loading">Loading the block…</div>
