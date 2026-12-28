@@ -145,7 +145,7 @@ if (isTouch || params.get('touch') === '1') { touchUI.hidden = false; document.b
 // analog thumbstick: the cap follows the thumb inside the round pad; horizontal deflection steers
 const stick = document.getElementById('stick'), stickCap = document.getElementById('stick-cap');
 let stickPointer = null;
-const STICK_DEADZONE = 0.07, STICK_FULL = 0.85; // full lock reached before the rim
+const STICK_DEADZONE = 0.12, STICK_FULL = 0.85; // full lock reached before the rim
 function stickMove(e) {
   const rect = stick.getBoundingClientRect();
   const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
@@ -157,7 +157,7 @@ function stickMove(e) {
   let nx = dx / radius; // -1..1
   const mag = Math.abs(nx);
   let v = mag <= STICK_DEADZONE ? 0 : (mag - STICK_DEADZONE) / (STICK_FULL - STICK_DEADZONE);
-  v = Math.min(1, v);
+  v = Math.pow(Math.min(1, v), 1.35); // gentler response to small thumb movements
   touch.steer = Math.sign(nx) * v;
   stick.classList.toggle('active', true);
 }
@@ -195,7 +195,7 @@ function readInput() {
   if (touch.steer) { steer = touch.steer; keySteer = steer; }
   else {
     // progressive ramp: a quick tap gives a small, smooth correction instead of a jerk
-    const rate = steer === 0 ? 13.0 : (steer * keySteer < 0 ? 10.0 : 6.5); // quicker keyboard turn-in and return
+    const rate = steer === 0 ? 10.0 : (steer * keySteer < 0 ? 8.0 : 4.5);
     keySteer += (steer - keySteer) * (1 - Math.exp(-rate * frameDt));
     if (steer === 0 && Math.abs(keySteer) < 0.01) keySteer = 0;
     steer = keySteer;

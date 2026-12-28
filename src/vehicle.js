@@ -10,16 +10,17 @@ export const TUNE = {
   drag: 0.12,            // was 0.24: lighter, keeps pulling at speed
   rolling: 0.3,          // was 0.6
   wheelbase: 2.7,
-  maxSteer: 0.50,        // rad at low speed (was 0.41): more confident arcade turn-in
-  steerHighFrac: 0.40,   // fraction of maxSteer left at top speed
-  steerRate: 6.5,        // turn-in (was 2.6): snappy Saints Row 2-style response
-  steerReturn: 10.0,     // return-to-centre / reversing direction (was 5.0)
-  grip: 10.0,            // was 6.6: planted, not squirrelly
+  maxSteer: 0.40,        // rad at low speed (was 0.41): more confident arcade turn-in
+  steerHighFrac: 0.28,   // fraction of maxSteer left at top speed
+  steerRate: 3.6,        // turn-in (was 2.6): snappy Saints Row 2-style response
+  steerReturn: 7.5,     // return-to-centre / reversing direction (was 5.0)
+  grip: 30.0,            // planted 4x4-style lateral grip (was 10.0)
   driftGrip: 1.7,        // rear grip while holding Drift (handbrake) + steering
-  slideGrip: 5.2,        // natural rear slide at full steer + high speed
   driftYawKick: 0.85,    // rad/s extra yaw that steps the tail out
   maxDriftSlip: 0.60,    // rad (~34 deg) slip clamp while drifting: stylish, no spin-outs
-  maxSlip: 0.32,         // rad slip clamp otherwise
+  laneYawAccel: 16.0,    // m/s^2: caps yaw rate outside drift as speed rises
+  yawDamping: 18.0,      // smooths yaw outside drift; no overshoot
+  maxSlip: 0.025,         // rad slip clamp otherwise
 };
 
 export class Vehicle {
@@ -34,7 +35,7 @@ export class Vehicle {
     this.wheelSpin = 0;
     this.hit = 0; this.impact = 0;
     this.roll = 0; this.pitch = 0; this.prevVf = 0;
-    this.slip = 0; this.vLat = 0; this.driftAmount = 0;
+    this.slip = 0; this.vLat = 0; this.driftAmount = 0; this.yawRate = 0;
     this.sync();
   }
   get forward() { return [Math.sin(this.heading), Math.cos(this.heading)]; }
@@ -56,7 +57,7 @@ export class Vehicle {
     vf = THREE.MathUtils.clamp(vf, -T.maxReverse, T.maxSpeed);
     // steering: speed-sensitive max angle, gentle progressive turn-in, quicker return to centre
     const sn = Math.min(1, Math.abs(vf) / T.maxSpeed);
-    const speedFactor = 1 - (1 - T.steerHighFrac) * Math.pow(sn, 0.8);
+    const speedFactor = 1 - (1 - T.steerHighFrac) * Math.pow(sn, 0.7);
     let cmd = THREE.MathUtils.clamp(input.steer, -1, 1);
     cmd = Math.sign(cmd) * Math.pow(Math.abs(cmd), 1.35); // progressive: small inputs stay small
     const target = -cmd * T.maxSteer * speedFactor; // input.steer +1 = right
@@ -68,10 +69,16 @@ export class Vehicle {
     const driftHeld = !!input.drift && vf > 5.0;
     const steerAmt = Math.min(1, Math.abs(this.steer) / Math.max(0.05, T.maxSteer * speedFactor));
     const wantDrift = driftHeld && Math.abs(cmd) > 0.1 ? 1 : 0;
-    this.driftAmount += (wantDrift - this.driftAmount) * (1 - Math.exp(-(wantDrift ? 9 : 5) * dt));
-    if (this.driftAmount > 0.01) {
-      yawRate += Math.sign(this.steer) * T.driftYawKick * steerAmt * this.driftAmount * Math.min(1, vf / 14);
-    }
+    this.driftAmount += (wantDrift - this.driftAmount) * (1 - Math.exp(-(wantDrift ? 9 : 12) * dt));
+    // planted normal driving: cap yaw rate by speed and damp yaw changes toward the steered value
+    const yawCap = T.laneYawAccel / Math.max(Math.abs(vf), 1.0);
+    const capped = THREE.MathUtils.clamp(yawRate, -yawCap, yawCap);
+    const prevYaw = this.yawRate || 0;
+    let damped = prevYaw + (capped - prevYaw) * (1 - Math.exp(-T.yawDamping * dt));
+    if (Math.abs(damped) < 0.001 && capped === 0) damped = 0;
+    const driftYaw = yawRate + Math.sign(this.steer) * T.driftYawKick * steerAmt * this.driftAmount * Math.min(1, vf / 14);
+    yawRate = damped + (driftYaw - damped) * (this.driftAmount > 0.01 ? this.driftAmount : 0);
+    this.yawRate = yawRate;
     // world velocity expressed in the body frame BEFORE the body turns
     const pf = this.forward;
     const plat = [-pf[1], pf[0]];
@@ -83,12 +90,11 @@ export class Vehicle {
     // rotating the chassis under the unchanged world velocity creates lateral slip
     let vlat = vlatPrev * Math.cos(dpsi) + vf * Math.sin(dpsi);
     let grip = T.grip;
-    const naturalSlide = vf > 15 && steerAmt > 0.75;
+    // normal turns stay planted; the car only slides when Drift / Space is held
     if (this.driftAmount > 0.01) grip = T.grip + (T.driftGrip - T.grip) * this.driftAmount;
-    else if (naturalSlide) grip = T.slideGrip;
-    if (driftHeld && this.driftAmount < 0.01) grip = 4.0; // handbrake straight: a little loose
     // releasing drift restores grip smoothly (driftAmount decays), so the car hooks up and shoots out
-    vlat *= Math.exp(-grip * dt);
+    if (this.driftAmount > 0.01) vlat *= Math.exp(-grip * dt);
+    else vlat = 0; // four-wheel grip: velocity follows the chassis exactly outside drift
     // clamp slip angle so a long drift stays controllable
     const lim = T.maxSlip + (T.maxDriftSlip - T.maxSlip) * this.driftAmount;
     const maxLat = Math.tan(lim) * Math.max(Math.abs(vf), 1.0);
@@ -104,7 +110,7 @@ export class Vehicle {
     this.speed = vf;
     // tight, athletic body attitude: small roll into corners, small squat/dive, settles fast
     const k = 1 - Math.exp(-9 * dt);
-    const wantRoll = THREE.MathUtils.clamp(yawRate * vf * 0.0045 - (this.slip || 0) * 0.09, -0.075, 0.075); // lean into the slide
+    const wantRoll = THREE.MathUtils.clamp(yawRate * vf * 0.0022 - (this.slip || 0) * 0.06, -0.05, 0.05); // lean into the slide
     const acc = (vf - this.prevVf) / Math.max(dt, 1e-4); this.prevVf = vf;
     const wantPitch = THREE.MathUtils.clamp(-acc * 0.0016, -0.018, 0.018);
     this.roll += (wantRoll - this.roll) * k;
