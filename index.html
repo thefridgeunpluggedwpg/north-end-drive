@@ -25,15 +25,33 @@
     <button id="fullscreen" class="tag" type="button" aria-pressed="false">Full screen</button>
   </div>
   <div id="touch" class="touch" hidden>
-    <div class="wheel" id="wheel"><div class="wheel-rim"><div class="wheel-spoke"></div><i class="wheel-mark"></i></div></div>
+    <div class="stick" id="stick" role="application" aria-label="Steering stick">
+      <div class="stick-bezel"><i class="rivet"></i><i class="rivet"></i><i class="rivet"></i><i class="rivet"></i>
+        <div class="stick-socket"><i class="tick tick-l"></i><i class="tick tick-r"></i><i class="tick tick-u"></i><i class="tick tick-d"></i></div>
+        <div class="stick-cap" id="stick-cap"><i></i></div>
+      </div>
+    </div>
     <div class="pedals">
-      <button class="pedal brake" id="brake" type="button"><span>Brake</span><i></i><i></i><i></i></button>
-      <button class="pedal gas" id="gas" type="button"><span>Gas</span><i></i><i></i><i></i></button>
+      <button class="driftbtn" id="drift" type="button" aria-label="Drift (handbrake)">
+        <svg viewBox="0 0 48 32" aria-hidden="true" class="drift-ico">
+          <path d="M6 25c6-1 9-6 12-11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="3 3"/>
+          <path d="M14 27c7-1 11-6 14-12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="3 3"/>
+          <g transform="rotate(-18 32 15)">
+            <rect x="22" y="9" width="20" height="11" rx="2.5" fill="currentColor"/>
+            <rect x="26" y="11.5" width="5" height="6" rx="1" fill="#1a1714"/>
+            <rect x="34" y="11.5" width="5" height="6" rx="1" fill="#1a1714"/>
+          </g>
+          <path d="M40 8l4-4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>
+        <span>Drift</span>
+      </button>
+      <button class="pedal brake" id="brake" type="button" aria-label="Brake / Reverse"><span>Brake</span><i class="tread"></i><b class="strip"></b></button>
+      <button class="pedal gas" id="gas" type="button" aria-label="Gas"><span>Gas</span><i class="tread"></i></button>
     </div>
   </div>
   <div class="fps" id="fps" hidden></div>
   <p class="fsnote" id="fsnote" role="status" hidden></p>
-  <p class="hint" id="hint">Arrow keys or WASD to drive. R resets.</p>
+  <p class="hint" id="hint">WASD / Arrows to drive &middot; Space to drift &middot; R resets</p>
 </div>
 <div id="loading">Loading the block…</div>
 <script type="module" src="./src/main.js"></script>

@@ -81,6 +81,45 @@ const chase = new ChaseCamera(camera);
 const blob = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 5.4), new THREE.MeshBasicMaterial({ map: radialSprite('rgba(0,0,0,0.5)'), transparent: true, depthWrite: false }));
 blob.rotation.x = -Math.PI / 2; blob.position.y = 0.015; scene.add(blob);
 
+// drift feedback: a small pool of soft smoke puffs dropped behind the rear tyres while sliding (cheap: 28 sprites)
+const SMOKE_N = low ? 16 : 28;
+const smokeTex = radialSprite('rgba(226,222,214,0.55)', 'rgba(226,222,214,0)');
+const smoke = [];
+for (let i = 0; i < SMOKE_N; i++) {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: smokeTex, transparent: true, depthWrite: false, opacity: 0, fog: false }));
+  sp.visible = false; scene.add(sp);
+  smoke.push({ sp, life: 0, max: 1, size: 1 });
+}
+let smokeIdx = 0, smokeTimer = 0;
+function puffSmoke(x, z) {
+  const p = smoke[smokeIdx]; smokeIdx = (smokeIdx + 1) % SMOKE_N;
+  p.life = p.max = 0.75 + Math.random() * 0.35; p.size = 0.7 + Math.random() * 0.4;
+  p.sp.position.set(x + (Math.random() - 0.5) * 0.3, 0.35, z + (Math.random() - 0.5) * 0.3);
+  p.sp.visible = true;
+}
+function updateSmoke(dt) {
+  const slip = Math.abs(vehicle.slip || 0);
+  const sliding = slip > 0.14 && Math.abs(vehicle.speed) > 5;
+  if (sliding) {
+    smokeTimer -= dt;
+    if (smokeTimer <= 0) {
+      smokeTimer = 0.045;
+      const f = vehicle.forward, rx = f[1], rz = -f[0];
+      for (const side of [-1, 1]) puffSmoke(vehicle.x - f[0] * 1.45 + rx * side * 0.8, vehicle.z - f[1] * 1.45 + rz * side * 0.8);
+    }
+  }
+  for (const p of smoke) {
+    if (!p.sp.visible) continue;
+    p.life -= dt;
+    if (p.life <= 0) { p.sp.visible = false; continue; }
+    const t = 1 - p.life / p.max;
+    const sc = p.size * (1 + t * 2.2);
+    p.sp.scale.set(sc, sc, 1);
+    p.sp.position.y = 0.35 + t * 0.6;
+    p.sp.material.opacity = 0.55 * (1 - t) * Math.min(1, t * 6);
+  }
+}
+
 // rendering polish pass (visual only)
 const polish = applyPolish({ renderer, scene, camera, block, carModel, low, sun });
 let polishPR = -1;
@@ -92,7 +131,7 @@ function renderFrame() {
 
 // ---------- input ----------
 const keys = new Set();
-const touch = { steer: 0, throttle: 0, brake: 0 };
+const touch = { steer: 0, throttle: 0, brake: 0, drift: 0 };
 addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'KeyR') resetCar();
@@ -103,18 +142,42 @@ addEventListener('blur', () => keys.clear());
 
 const touchUI = document.getElementById('touch');
 if (isTouch || params.get('touch') === '1') { touchUI.hidden = false; document.body.classList.add('is-touch'); }
-const wheel = document.getElementById('wheel'), rim = wheel.querySelector('.wheel-rim');
-let wheelPointer = null, wheelStartX = 0;
-wheel.addEventListener('pointerdown', (e) => { wheelPointer = e.pointerId; wheelStartX = e.clientX; wheel.setPointerCapture(e.pointerId); });
-wheel.addEventListener('pointermove', (e) => {
-  if (e.pointerId !== wheelPointer) return;
-  const dx = e.clientX - wheelStartX;
-  touch.steer = THREE.MathUtils.clamp(dx / 70, -1, 1);
-  rim.style.transform = `rotate(${touch.steer * 110}deg)`;
+// analog thumbstick: the cap follows the thumb inside the round pad; horizontal deflection steers
+const stick = document.getElementById('stick'), stickCap = document.getElementById('stick-cap');
+let stickPointer = null;
+const STICK_DEADZONE = 0.07, STICK_FULL = 0.85; // full lock reached before the rim
+function stickMove(e) {
+  const rect = stick.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+  const radius = rect.width * 0.30; // cap travel radius inside the bezel
+  let dx = e.clientX - cx, dy = e.clientY - cy;
+  const d = Math.hypot(dx, dy);
+  if (d > radius) { dx *= radius / d; dy *= radius / d; }
+  stickCap.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+  let nx = dx / radius; // -1..1
+  const mag = Math.abs(nx);
+  let v = mag <= STICK_DEADZONE ? 0 : (mag - STICK_DEADZONE) / (STICK_FULL - STICK_DEADZONE);
+  v = Math.min(1, v);
+  touch.steer = Math.sign(nx) * v;
+  stick.classList.toggle('active', true);
+}
+stick.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  stickPointer = e.pointerId;
+  try { stick.setPointerCapture(e.pointerId); } catch {}
+  stickCap.classList.remove('snap');
+  stickMove(e);
 });
-const wheelRelease = (e) => { if (e.pointerId !== wheelPointer) return; wheelPointer = null; touch.steer = 0; rim.style.transform = 'rotate(0deg)'; };
-wheel.addEventListener('pointerup', wheelRelease); wheel.addEventListener('pointercancel', wheelRelease);
-for (const [id, key] of [['gas', 'throttle'], ['brake', 'brake']]) {
+stick.addEventListener('pointermove', (e) => { if (e.pointerId === stickPointer) stickMove(e); });
+const stickRelease = (e) => {
+  if (e.pointerId !== stickPointer) return;
+  stickPointer = null; touch.steer = 0;
+  stickCap.classList.add('snap');
+  stickCap.style.transform = 'translate(0px, 0px)';
+  stick.classList.remove('active');
+};
+stick.addEventListener('pointerup', stickRelease); stick.addEventListener('pointercancel', stickRelease); stick.addEventListener('lostpointercapture', stickRelease);
+for (const [id, key] of [['gas', 'throttle'], ['brake', 'brake'], ['drift', 'drift']]) {
   const el = document.getElementById(id);
   const on = (e) => { e.preventDefault(); el.classList.add('down'); touch[key] = 1; try { el.setPointerCapture(e.pointerId); } catch {} };
   const off = () => { el.classList.remove('down'); touch[key] = 0; };
@@ -132,15 +195,16 @@ function readInput() {
   if (touch.steer) { steer = touch.steer; keySteer = steer; }
   else {
     // progressive ramp: a quick tap gives a small, smooth correction instead of a jerk
-    const rate = steer === 0 ? 9.0 : (steer * keySteer < 0 ? 7.0 : 4.2);
+    const rate = steer === 0 ? 13.0 : (steer * keySteer < 0 ? 10.0 : 6.5); // quicker keyboard turn-in and return
     keySteer += (steer - keySteer) * (1 - Math.exp(-rate * frameDt));
     if (steer === 0 && Math.abs(keySteer) < 0.01) keySteer = 0;
     steer = keySteer;
   }
   throttle = Math.max(throttle, touch.throttle); brake = Math.max(brake, touch.brake);
+  const drift = (keys.has('Space') || touch.drift) ? 1 : 0;
   if (autopilot.override) return autopilot.override;
   if (autopilot.active) return autopilot.input;
-  return { steer, throttle, brake };
+  return { steer, throttle, brake, drift };
 }
 
 const colliders = block.colliders;
@@ -271,6 +335,7 @@ function frame(forcedDt, draw = true) {
   prevHit = vehicle.hit; vehicle.hit = 0;
 
   blob.position.set(vehicle.x, 0.015, vehicle.z); blob.rotation.z = -vehicle.heading;
+  updateSmoke(dt);
 
   // speed-based FOV: widens up to +10 deg at top speed for a sense of pace
   if (!(fixed && fixedCams[fixed])) {

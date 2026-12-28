@@ -3,18 +3,23 @@ import * as THREE from 'three';
 
 export const TUNE = {
   maxSpeed: 36.0,        // m/s ~ 130 km/h (was 28 ~ 101 km/h)
-  maxReverse: 6.0,
+  maxReverse: 8.0,       // m/s ~ 29 km/h (was 6.0 ~ 21.6 km/h): backing up is quicker
   accel: 15.2,           // was 20.0 (11.5 before that): eased off a little per Kyler
   brake: 26.0,
-  reverseAccel: 3.5,
+  reverseAccel: 8.5,     // was 3.5: brisk reverse pull
   drag: 0.12,            // was 0.24: lighter, keeps pulling at speed
   rolling: 0.3,          // was 0.6
   wheelbase: 2.7,
-  maxSteer: 0.41,        // rad at low speed (was 0.66)
+  maxSteer: 0.50,        // rad at low speed (was 0.41): more confident arcade turn-in
   steerHighFrac: 0.40,   // fraction of maxSteer left at top speed
-  steerRate: 2.6,        // turn-in (was 5.6)
-  steerReturn: 5.0,      // return-to-centre / reversing direction
+  steerRate: 6.5,        // turn-in (was 2.6): snappy Saints Row 2-style response
+  steerReturn: 10.0,     // return-to-centre / reversing direction (was 5.0)
   grip: 10.0,            // was 6.6: planted, not squirrelly
+  driftGrip: 1.7,        // rear grip while holding Drift (handbrake) + steering
+  slideGrip: 5.2,        // natural rear slide at full steer + high speed
+  driftYawKick: 0.85,    // rad/s extra yaw that steps the tail out
+  maxDriftSlip: 0.60,    // rad (~34 deg) slip clamp while drifting: stylish, no spin-outs
+  maxSlip: 0.32,         // rad slip clamp otherwise
 };
 
 export class Vehicle {
@@ -29,6 +34,7 @@ export class Vehicle {
     this.wheelSpin = 0;
     this.hit = 0; this.impact = 0;
     this.roll = 0; this.pitch = 0; this.prevVf = 0;
+    this.slip = 0; this.vLat = 0; this.driftAmount = 0;
     this.sync();
   }
   get forward() { return [Math.sin(this.heading), Math.cos(this.heading)]; }
@@ -57,20 +63,48 @@ export class Vehicle {
     const returning = Math.abs(target) < Math.abs(this.steer) || (target * this.steer < 0);
     const rate = returning ? T.steerReturn : T.steerRate;
     this.steer += (target - this.steer) * (1 - Math.exp(-rate * dt * 2.2));
-    const yawRate = (vf / T.wheelbase) * Math.tan(this.steer);
-    this.heading += yawRate * dt;
-    // velocity: blend toward heading direction (grip), keep some slip
+    let yawRate = (vf / T.wheelbase) * Math.tan(this.steer);
+    // arcade drift: handbrake + steering at speed breaks rear grip and kicks the tail out
+    const driftHeld = !!input.drift && vf > 5.0;
+    const steerAmt = Math.min(1, Math.abs(this.steer) / Math.max(0.05, T.maxSteer * speedFactor));
+    const wantDrift = driftHeld && Math.abs(cmd) > 0.1 ? 1 : 0;
+    this.driftAmount += (wantDrift - this.driftAmount) * (1 - Math.exp(-(wantDrift ? 9 : 5) * dt));
+    if (this.driftAmount > 0.01) {
+      yawRate += Math.sign(this.steer) * T.driftYawKick * steerAmt * this.driftAmount * Math.min(1, vf / 14);
+    }
+    // world velocity expressed in the body frame BEFORE the body turns
+    const pf = this.forward;
+    const plat = [-pf[1], pf[0]];
+    const vlatPrev = this.vx * plat[0] + this.vz * plat[1];
+    const dpsi = yawRate * dt;
+    this.heading += dpsi;
     const nf = this.forward;
     const lat = [-nf[1], nf[0]];
-    let vlat = this.vx * lat[0] + this.vz * lat[1];
-    vlat *= Math.exp(-T.grip * dt);
+    // rotating the chassis under the unchanged world velocity creates lateral slip
+    let vlat = vlatPrev * Math.cos(dpsi) + vf * Math.sin(dpsi);
+    let grip = T.grip;
+    const naturalSlide = vf > 15 && steerAmt > 0.75;
+    if (this.driftAmount > 0.01) grip = T.grip + (T.driftGrip - T.grip) * this.driftAmount;
+    else if (naturalSlide) grip = T.slideGrip;
+    if (driftHeld && this.driftAmount < 0.01) grip = 4.0; // handbrake straight: a little loose
+    // releasing drift restores grip smoothly (driftAmount decays), so the car hooks up and shoots out
+    vlat *= Math.exp(-grip * dt);
+    // clamp slip angle so a long drift stays controllable
+    const lim = T.maxSlip + (T.maxDriftSlip - T.maxSlip) * this.driftAmount;
+    const maxLat = Math.tan(lim) * Math.max(Math.abs(vf), 1.0);
+    if (Math.abs(vlat) > maxLat) vlat = Math.sign(vlat) * maxLat;
+    this.vLat = vlat;
+    this.slip = Math.atan2(vlat, Math.max(Math.abs(vf), 0.5));
     this.vx = nf[0] * vf + lat[0] * vlat;
     this.vz = nf[1] * vf + lat[1] * vlat;
+    if (driftHeld) { // handbrake scrubs a little speed
+      const k = 1 - 1.2 * dt; this.vx *= k; this.vz *= k;
+    }
     this.x += this.vx * dt; this.z += this.vz * dt;
     this.speed = vf;
     // tight, athletic body attitude: small roll into corners, small squat/dive, settles fast
     const k = 1 - Math.exp(-9 * dt);
-    const wantRoll = THREE.MathUtils.clamp(yawRate * vf * 0.0045, -0.03, 0.03);
+    const wantRoll = THREE.MathUtils.clamp(yawRate * vf * 0.0045 - (this.slip || 0) * 0.09, -0.075, 0.075); // lean into the slide
     const acc = (vf - this.prevVf) / Math.max(dt, 1e-4); this.prevVf = vf;
     const wantPitch = THREE.MathUtils.clamp(-acc * 0.0016, -0.018, 0.018);
     this.roll += (wantRoll - this.roll) * k;
