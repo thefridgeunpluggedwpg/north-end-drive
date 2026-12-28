@@ -116,18 +116,18 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
   const foundation = foundationTexture(256, 61);
   const bark = barkTexture(128, 81);
 
-  const matAsphalt = std({ map: asphalt.map, normalMap: asphalt.normalMap, roughness: 0.92, normalScale: new THREE.Vector2(0.6, 0.6) });
-  const matLane = std({ map: asphalt.map, normalMap: asphalt.normalMap, color: 0xb0a89c, roughness: 0.97 });
-  const matConcrete = std({ map: concrete.map, normalMap: concrete.normalMap, roughness: 0.88, normalScale: new THREE.Vector2(0.7, 0.7) });
-  const matKerb = std({ map: concrete.map, color: 0xd8d4cc, roughness: 0.85 });
-  const matGrass = std({ map: grass, roughness: 1.0 });
-  const matFound = std({ map: foundation, roughness: 0.95 });
+  const matAsphalt = std({ userData: { surf: 'asphalt' },  map: asphalt.map, normalMap: asphalt.normalMap, roughness: 0.92, normalScale: new THREE.Vector2(0.6, 0.6) });
+  const matLane = std({ userData: { surf: 'lane' },  map: asphalt.map, normalMap: asphalt.normalMap, color: 0xb0a89c, roughness: 0.97 });
+  const matConcrete = std({ userData: { surf: 'concrete' },  map: concrete.map, normalMap: concrete.normalMap, roughness: 0.88, normalScale: new THREE.Vector2(0.7, 0.7) });
+  const matKerb = std({ userData: { surf: 'kerb' },  map: concrete.map, color: 0xd8d4cc, roughness: 0.85 });
+  const matGrass = std({ userData: { surf: 'grass' },  map: grass, roughness: 1.0 });
+  const matFound = std({ userData: { surf: 'foundation' },  map: foundation, roughness: 0.95 });
   const matTrimWhite = std({ color: 0xe9e4d8, roughness: 0.7 });
   const matDoor = std({ color: 0xffffff, roughness: 0.55 });
   const matGlass = new THREE.MeshPhysicalMaterial({ color: 0x1a242b, roughness: 0.06, metalness: 0.1, clearcoat: 1, envMapIntensity: 1.4 });
   const matRoofTrim = std({ color: 0x3b3632, roughness: 0.8 });
-  const matWood = std({ color: 0x8a7a64, roughness: 0.9 });
-  const matDarkWood = std({ color: 0x4a3b2c, roughness: 0.9 });
+  const matWood = std({ userData: { surf: 'wood' },  color: 0x8a7a64, roughness: 0.9 });
+  const matDarkWood = std({ userData: { surf: 'wood' },  color: 0x4a3b2c, roughness: 0.9 });
   const matPole = std({ map: bark, color: 0x8a6a4a, roughness: 0.95 });
   const matMetal = std({ color: 0x4b4e50, metalness: 0.6, roughness: 0.5 });
   const matBin = std({ color: 0x2d4a33, roughness: 0.6 });
@@ -225,8 +225,8 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
   }
 
   const houseMats = new Map();
-  const sidingMat = (hex) => { if (!houseMats.has('s' + hex)) houseMats.set('s' + hex, std({ map: siding.map, normalMap: siding.normalMap, color: new THREE.Color(hex), roughness: 0.78, normalScale: new THREE.Vector2(0.8, 0.8) })); return houseMats.get('s' + hex); };
-  const roofMat = (hex) => { if (!houseMats.has('r' + hex)) houseMats.set('r' + hex, std({ map: shingle.map, normalMap: shingle.normalMap, color: new THREE.Color(hex), roughness: 0.95 })); return houseMats.get('r' + hex); };
+  const sidingMat = (hex) => { if (!houseMats.has('s' + hex)) houseMats.set('s' + hex, std({ userData: { surf: 'siding' },  map: siding.map, normalMap: siding.normalMap, color: new THREE.Color(hex), roughness: 0.78, normalScale: new THREE.Vector2(0.8, 0.8) })); return houseMats.get('s' + hex); };
+  const roofMat = (hex) => { if (!houseMats.has('r' + hex)) houseMats.set('r' + hex, std({ userData: { surf: 'roof' },  map: shingle.map, normalMap: shingle.normalMap, color: new THREE.Color(hex), roughness: 0.95 })); return houseMats.get('r' + hex); };
   const trimMat = (hex) => { if (!houseMats.has('t' + hex)) houseMats.set('t' + hex, std({ color: new THREE.Color(hex), roughness: 0.68 })); return houseMats.get('t' + hex); };
 
   for (const h of houses) buildHouse(h);
@@ -427,7 +427,7 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
 
   // ---------- fences between and in front of lots ----------
   const rngFence = makeRng(seed + 99);
-  const fenceMat = std({ map: bark, color: 0xb59a76, roughness: 0.95 });
+  const fenceMat = std({ userData: { surf: 'wood' },  map: bark, color: 0xb59a76, roughness: 0.95 });
   const picketMat = std({ color: 0xd9d3c4, roughness: 0.8 });
   const chainTex = (() => {
     const c = document.createElement('canvas'); c.width = c.height = 64;
@@ -501,7 +501,7 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
   const woodParts = [];
   const cardGeo = new THREE.PlaneGeometry(1, 1);
   const cardsPerTree = low ? 5 : 9;
-  const leafMat = new THREE.MeshStandardMaterial({ map: leafA, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.9 });
+  const leafMat = new THREE.MeshStandardMaterial({ userData: { surf: 'leaf' }, map: leafA, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.9 });
   const cards = new THREE.InstancedMesh(cardGeo, leafMat, treeSpots.length * cardsPerTree);
   cards.castShadow = !low;
   let ci2 = 0;
@@ -645,5 +645,5 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
   B.build(group);
 
   // ---------- parked cars along both kerbs ----------
-  return { group, colliders, occluders, houses, materials: { matAsphalt } };
+  return { group, colliders, occluders, houses, treeSpots, materials: { matAsphalt } };
 }

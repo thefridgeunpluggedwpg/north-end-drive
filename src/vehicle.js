@@ -2,17 +2,17 @@
 import * as THREE from 'three';
 
 export const TUNE = {
-  maxSpeed: 19.5,        // m/s ~ 70 km/h
+  maxSpeed: 28.0,        // m/s ~ 101 km/h (sports tune, was 19.5 ~ 70 km/h)
   maxReverse: 6.0,
-  accel: 6.2,
-  brake: 13.0,
+  accel: 11.5,
+  brake: 21.0,
   reverseAccel: 3.5,
-  drag: 0.35,
-  rolling: 0.9,
+  drag: 0.24,
+  rolling: 0.6,
   wheelbase: 2.7,
-  maxSteer: 0.56,        // rad at low speed
-  steerRate: 3.2,
-  grip: 9.0,
+  maxSteer: 0.66,        // rad at low speed (was 0.56)
+  steerRate: 5.6,
+  grip: 6.6,
 };
 
 export class Vehicle {
@@ -34,7 +34,11 @@ export class Vehicle {
     const f = this.forward;
     let vf = this.vx * f[0] + this.vz * f[1];
     // longitudinal
-    if (input.throttle > 0) vf += T.accel * input.throttle * dt * (1 - Math.max(0, vf) / T.maxSpeed);
+    if (input.throttle > 0) {
+      const sp = Math.max(0, vf) / T.maxSpeed;
+      const launch = 1 + 0.28 * (1 - Math.min(1, sp / 0.35)); // extra shove off the line, gone by ~35% of top speed
+      vf += T.accel * launch * input.throttle * dt * (1 - sp * sp * 0.85); // holds pull longer than the old linear taper
+    }
     if (input.brake > 0) {
       if (vf > 0.3) vf -= T.brake * input.brake * dt;
       else vf -= T.reverseAccel * input.brake * dt;

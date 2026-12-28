@@ -4,6 +4,7 @@ import { skyTexture, radialSprite, plateTexture } from './textures.js';
 import { buildBlock, LAYOUT } from './block.js';
 import { Vehicle } from './vehicle.js';
 import { ChaseCamera } from './chase.js';
+import { applyPolish } from './polish.js';
 
 const params = new URLSearchParams(location.search);
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
@@ -67,6 +68,15 @@ const chase = new ChaseCamera(camera);
 // contact shadow blob under the car
 const blob = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 5.4), new THREE.MeshBasicMaterial({ map: radialSprite('rgba(0,0,0,0.5)'), transparent: true, depthWrite: false }));
 blob.rotation.x = -Math.PI / 2; blob.position.y = 0.015; scene.add(blob);
+
+// rendering polish pass (visual only)
+const polish = applyPolish({ renderer, scene, camera, block, carModel, low, sun });
+let polishPR = -1;
+function renderFrame() {
+  const pr = renderer.getPixelRatio();
+  if (pr !== polishPR) { polishPR = pr; polish.composer.setPixelRatio(pr); polish.composer.setSize(innerWidth, innerHeight); }
+  polish.render();
+}
 
 // ---------- input ----------
 const keys = new Set();
@@ -208,7 +218,7 @@ function frame(forcedDt, draw = true) {
   }
   if (shadowDirty) { renderer.shadowMap.needsUpdate = true; shadowDirty = false; shadowRedraws++; }
 
-  if (draw) renderer.render(scene, camera);
+  if (draw) renderFrame();
 
   // frame rate + resolution governor
   stats.frames++;
@@ -228,7 +238,7 @@ function frame(forcedDt, draw = true) {
 renderer.setAnimationLoop(() => { if (!window.__manual) frame(); });
 // deterministic stepping for automated tests: window.sim(seconds, input)
 window.sim = (seconds, input = null, step = 1 / 60) => { autopilot.override = input; window.__manual = true; const n = Math.round(seconds / step); for (let i = 0; i < n; i++) frame(step, false); };
-window.draw = () => { renderer.shadowMap.needsUpdate = true; renderer.render(scene, camera); };
+window.draw = () => { renderer.shadowMap.needsUpdate = true; renderFrame(); };
 
 function onResize() {
   const portrait = innerHeight > innerWidth;
