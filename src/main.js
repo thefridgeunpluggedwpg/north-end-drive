@@ -14,7 +14,7 @@ const low = quality === 'low';
 
 const canvas = document.getElementById('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !low, powerPreference: 'high-performance' });
-const BASE_PR = low ? Math.min(devicePixelRatio, 1.25) : Math.min(devicePixelRatio, 1.5);
+const BASE_PR = low ? Math.min(devicePixelRatio, 1.0) : Math.min(devicePixelRatio, 1.25);
 let pixelRatio = BASE_PR;
 renderer.setPixelRatio(pixelRatio);
 renderer.setSize(innerWidth, innerHeight);
@@ -50,18 +50,28 @@ const materials = {
   plastic: new THREE.MeshStandardMaterial({ color: 0x1d1e20, roughness: 0.7 }),
   chrome: new THREE.MeshStandardMaterial({ color: 0xd8dcde, metalness: 1.0, roughness: 0.18 }),
   glass: new THREE.MeshPhysicalMaterial({ color: 0x1b262c, metalness: 0.0, roughness: 0.04, clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide, envMapIntensity: 1.6 }),
-  headlamp: new THREE.MeshPhysicalMaterial({ color: 0xe8f0f4, metalness: 0.0, roughness: 0.02, clearcoat: 1, clearcoatRoughness: 0.02, envMapIntensity: 1.2, transparent: true, opacity: 0.16, depthWrite: false }),
+  headlamp: new THREE.MeshStandardMaterial({ color: 0xe8f0f4, metalness: 0.0, roughness: 0.02, envMapIntensity: 1.2, transparent: true, opacity: 0.16, depthWrite: false }),
   lampHousing: new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.35, metalness: 0.3 }),
   projector: new THREE.MeshStandardMaterial({ color: 0xf4f7fa, metalness: 0.2, roughness: 0.1, emissive: 0xdfe8f0, emissiveIntensity: 0.9 }),
-  reverseLamp: new THREE.MeshPhysicalMaterial({ color: 0xe4e8ea, roughness: 0.12, clearcoat: 1 }),
+  reverseLamp: new THREE.MeshStandardMaterial({ color: 0xe4e8ea, roughness: 0.12 }),
   plate: new THREE.MeshStandardMaterial({ map: plateTexture(), roughness: 0.5 }),
-  taillamp: new THREE.MeshPhysicalMaterial({ color: 0x8e1216, metalness: 0.1, roughness: 0.15, clearcoat: 1 }),
-  amber: new THREE.MeshPhysicalMaterial({ color: 0xd97a1c, roughness: 0.2, clearcoat: 1 }),
+  taillamp: new THREE.MeshStandardMaterial({ color: 0x8e1216, metalness: 0.1, roughness: 0.15 }),
+  amber: new THREE.MeshStandardMaterial({ color: 0xd97a1c, roughness: 0.2 }),
   tire: new THREE.MeshStandardMaterial({ color: 0x151516, roughness: 0.9 }),
   rim: new THREE.MeshStandardMaterial({ color: 0xb0b4b8, metalness: 0.9, roughness: 0.3 }),
 };
 const carModel = buildSUV(materials, low ? 'low' : 'high');
 scene.add(carModel);
+// soft headlight halos (replaces the bloom glow; two additive sprites, no post pass)
+{
+  const haloTex = radialSprite('rgba(235,244,255,0.85)', 'rgba(235,244,255,0)');
+  for (const sx of [-1, 1]) {
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.55, fog: false }));
+    halo.scale.set(0.62, 0.42, 1);
+    halo.position.set(sx * 0.72, 0.855, 2.42);
+    carModel.add(halo);
+  }
+}
 const vehicle = new Vehicle(carModel);
 const chase = new ChaseCamera(camera);
 
@@ -74,7 +84,7 @@ const polish = applyPolish({ renderer, scene, camera, block, carModel, low, sun 
 let polishPR = -1;
 function renderFrame() {
   const pr = renderer.getPixelRatio();
-  if (pr !== polishPR) { polishPR = pr; polish.composer.setPixelRatio(pr); polish.composer.setSize(innerWidth, innerHeight); }
+  polishPR = pr;
   polish.render();
 }
 
@@ -110,13 +120,21 @@ for (const [id, key] of [['gas', 'throttle'], ['brake', 'brake']]) {
 }
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
+let keySteer = 0, frameDt = 1 / 60;
 function readInput() {
   let steer = 0, throttle = 0, brake = 0;
   if (keys.has('ArrowLeft') || keys.has('KeyA')) steer -= 1;
   if (keys.has('ArrowRight') || keys.has('KeyD')) steer += 1;
   if (keys.has('ArrowUp') || keys.has('KeyW')) throttle = 1;
   if (keys.has('ArrowDown') || keys.has('KeyS')) brake = 1;
-  if (touch.steer) steer = touch.steer;
+  if (touch.steer) { steer = touch.steer; keySteer = steer; }
+  else {
+    // progressive ramp: a quick tap gives a small, smooth correction instead of a jerk
+    const rate = steer === 0 ? 9.0 : (steer * keySteer < 0 ? 7.0 : 4.2);
+    keySteer += (steer - keySteer) * (1 - Math.exp(-rate * frameDt));
+    if (steer === 0 && Math.abs(keySteer) < 0.01) keySteer = 0;
+    steer = keySteer;
+  }
   throttle = Math.max(throttle, touch.throttle); brake = Math.max(brake, touch.brake);
   if (autopilot.override) return autopilot.override;
   if (autopilot.active) return autopilot.input;
@@ -196,6 +214,7 @@ resetCar();
 function frame(forcedDt, draw = true) {
   timer.update();
   const dt = forcedDt ?? Math.min(Math.max(timer.getDelta(), 0), 0.05);
+  frameDt = dt;
   autopilotStep(dt);
   const input = readInput();
   // fixed physics substeps for stability
@@ -210,6 +229,15 @@ function frame(forcedDt, draw = true) {
     chase.update(dt, vehicle, block.occluders);
   }
   blob.position.set(vehicle.x, 0.015, vehicle.z); blob.rotation.z = -vehicle.heading;
+
+  // speed-based FOV: widens up to +10 deg at top speed for a sense of pace
+  if (!(fixed && fixedCams[fixed])) {
+    const base = innerHeight > innerWidth ? 68 : 55;
+    const t = Math.min(1, Math.abs(vehicle.speed) / 34);
+    const wantFov = base + 10 * t * t * (3 - 2 * t);
+    fovNow += (wantFov - fovNow) * (1 - Math.exp(-3.5 * dt));
+    if (Math.abs(camera.fov - fovNow) > 0.02) { camera.fov = fovNow; camera.updateProjectionMatrix(); }
+  }
 
   // sun shadow frustum follows the car; redraw static shadows only when the car moved enough
   if (vehicle.model.position.distanceTo(lastShadowPos) > (low ? 0.35 : 0.08)) {
@@ -292,10 +320,12 @@ document.addEventListener('fullscreenerror', () => showFsNote('Full screen was b
 document.addEventListener('webkitfullscreenerror', () => showFsNote('Full screen was blocked by the browser.'));
 syncFsButton();
 
+let fovNow = innerHeight > innerWidth ? 68 : 55;
 function onResize() {
   const portrait = innerHeight > innerWidth;
   camera.aspect = innerWidth / innerHeight;
-  camera.fov = portrait ? 68 : 55;
+  fovNow = portrait ? 68 : 55;
+  camera.fov = fovNow;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 }

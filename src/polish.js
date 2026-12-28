@@ -209,7 +209,7 @@ function installHeightFog() {
 function tuftGeometry() {
   // three crossed blades-cards, tapering; vertex colour dark at root, light at tip
   const pos = [], col = [], uv = [], idx = [];
-  const blades = 4;
+  const blades = 2; // crossed pair: half the alpha-tested overdraw of the old 4-card tuft
   for (let b = 0; b < blades; b++) {
     const a = (b / blades) * Math.PI + 0.3;
     const dx = Math.cos(a) * 0.5, dz = Math.sin(a) * 0.5;
@@ -252,7 +252,7 @@ function addGrass(scene, block, low) {
   // boulevards between kerb and sidewalk
   for (const sx of [-1, 1]) {
     const x0 = L.roadHalf + 0.25, x1 = L.walkOut0 - 0.08;
-    const step = low ? 0.55 : 0.36;
+    const step = low ? 0.72 : 0.50;
     for (let x = x0; x < x1; x += step) for (let z = zA + 0.3; z < zB; z += step) {
       const px = sx * (x + rng() * step * 0.8), pz = z + rng() * step * 0.8;
       if (treeNear(px, pz)) continue;
@@ -264,7 +264,7 @@ function addGrass(scene, block, low) {
     const s = h.side;
     const fx0 = L.walkOut1 + 0.15, fx1 = Math.abs(h.world.frontX) - 0.25;
     const z0 = h.z - L.lotPitch / 2 + 0.5, z1 = h.z + L.lotPitch / 2 - 0.5;
-    const step = low ? 0.75 : 0.48;
+    const step = low ? 0.95 : 0.66;
     for (let x = fx0; x < fx1; x += step) for (let z = z0; z < z1; z += step) {
       // leave the front walk to the door clearer
       const pz = z + rng() * step * 0.8;
@@ -274,12 +274,12 @@ function addGrass(scene, block, low) {
   }
   // the empty garden lot on the west side
   {
-    const step = low ? 0.7 : 0.45;
+    const step = low ? 0.9 : 0.62;
     for (let x = L.walkOut1 + 0.2; x < L.lotFront + 6; x += step) for (let z = -L.lotPitch * 0.45; z < L.lotPitch * 0.45; z += step) {
       spots.push([-(x + rng() * step * 0.8), 0.0, z + rng() * step * 0.8, 0.9 + rng() * 0.7]);
     }
   }
-  const mat = new THREE.MeshStandardMaterial({ color: 0x5d7a30, alphaMap: bladeAlpha(), alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.95, vertexColors: true });
+  const mat = new THREE.MeshStandardMaterial({ color: 0x5d7a30, alphaMap: bladeAlpha(), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.95, vertexColors: true });
   // cheap translucency: warm glow when looking toward the low sun
   const sunDir = new THREE.Vector3(-45, 30, 22).normalize();
   mat.onBeforeCompile = (shader) => {
@@ -295,7 +295,7 @@ function addGrass(scene, block, low) {
   spots.forEach(([x, y, z, s], i) => {
     d.position.set(x, y, z);
     d.rotation.set(0, rng() * Math.PI, 0);
-    const w = 0.42 * s;
+    const w = 0.56 * s; // wider tufts keep the boulevards lush with fewer instances
     d.scale.set(w, (0.11 + rng() * 0.08) * s, w);
     d.updateMatrix();
     mesh.setMatrixAt(i, d.matrix);
@@ -420,7 +420,7 @@ function addPuddles(scene) {
     [-2.2, 27, 1.9, 3.1, 0.0], [2.4, 36, 2.2, 3.2, -0.35], [12, 64.6, 3.4, 2.0, 0.1],
     [-14, -64.4, 3.0, 1.9, -0.1], [0.6, -38.5, 1.5, 2.2, 0.3],
   ];
-  const mat = new THREE.MeshPhysicalMaterial({
+  const mat = new THREE.MeshStandardMaterial({
     color: 0x2a2724, roughness: 0.08, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.04,
     envMapIntensity: 0.55, transparent: true, alphaMap: puddleTexture(12), depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -1,
@@ -540,18 +540,21 @@ export function applyPolish({ renderer, scene, camera, block, carModel, low, sun
   // warm horizon haze, a touch closer than before so depth reads
   scene.fog = new THREE.Fog(0xdcc3a2, low ? 55 : 75, low ? 200 : 260);
 
-  // post: selective bloom + output (ACES + sRGB) + grade
-  const pr = renderer.getPixelRatio();
-  const rt = new THREE.WebGLRenderTarget(innerWidth * pr, innerHeight * pr, { type: THREE.HalfFloatType, samples: low ? 0 : 4 });
-  const composer = new EffectComposer(renderer, rt);
-  composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), low ? 0.22 : 0.28, 0.55, 0.92);
-  composer.addPass(bloom);
-  composer.addPass(new OutputPass());
-  composer.addPass(new ShaderPass(GradeShader));
-  const render = () => composer.render();
-  const resize = () => { composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight); };
-  addEventListener('resize', resize);
-  resize();
+  // Direct rendering (no EffectComposer / UnrealBloomPass): the composer cost a full-res
+  // MSAA half-float target plus the bloom mip chain every frame. ACES tone mapping and sRGB
+  // output now happen in the materials; the colour grade + vignette run as cheap CSS filters
+  // on the canvas, composited by the browser for free.
+  const canvas = renderer.domElement;
+  canvas.style.filter = 'saturate(1.08) contrast(1.06) sepia(0.07)';
+  if (!document.getElementById('grade-vignette')) {
+    const vg = document.createElement('div');
+    vg.id = 'grade-vignette';
+    vg.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:1;background:radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(20,12,6,0.30) 100%);';
+    canvas.insertAdjacentElement('afterend', vg);
+  }
+  const render = () => renderer.render(scene, camera);
+  const composer = { setPixelRatio() {}, setSize() {} }; // kept for callers; nothing to resize
+  const bloom = null;
+  report.passes.push('direct render + ACES, CSS grade');
   return { render, composer, bloom, report };
 }
