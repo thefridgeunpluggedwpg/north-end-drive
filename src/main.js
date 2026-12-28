@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buildSUV } from './car.js';
 import { skyTexture, radialSprite, plateTexture } from './textures.js';
 import { buildBlock, LAYOUT } from './block.js';
-import { Vehicle } from './vehicle.js';
+import { Vehicle, buildGrid } from './vehicle.js';
 import { ChaseCamera } from './chase.js';
 import { applyPolish } from './polish.js';
 import { buildNeighbourhood } from './neighbourhood.js';
@@ -146,7 +146,46 @@ function readInput() {
 const colliders = block.colliders;
 // world boundary: keep the car on the drivable area loosely (outer grass edge)
 const BX = LAYOUT.boundX, BZ = LAYOUT.boundZ;
-colliders.push({ type: 'box', x: 0, z: BZ, hw: BX + 2, hd: 1 }, { type: 'box', x: 0, z: -BZ, hw: BX + 2, hd: 1 }, { type: 'box', x: BX, z: 0, hw: 1, hd: BZ + 2 }, { type: 'box', x: -BX, z: 0, hw: 1, hd: BZ + 2 });
+colliders.push({ type: 'box', kind: 'perimeter', x: 0, z: BZ, hw: BX + 2, hd: 1 }, { type: 'box', kind: 'perimeter', x: 0, z: -BZ, hw: BX + 2, hd: 1 }, { type: 'box', kind: 'perimeter', x: BX, z: 0, hw: 1, hd: BZ + 2 }, { type: 'box', kind: 'perimeter', x: -BX, z: 0, hw: 1, hd: BZ + 2 });
+// keep every driving surface clear: clip collider parts that spill onto roads, intersections or back lanes
+{
+  const L = LAYOUT;
+  const END_Z = L.outerCrossZ + L.crossHalf + 14, END_X = L.sideX + 46;
+  const roads = [];
+  for (const xc of [-L.sideX, 0, L.sideX]) roads.push({ x0: xc - L.roadHalf, x1: xc + L.roadHalf, z0: -END_Z, z1: END_Z });
+  for (const zc of [-L.outerCrossZ, -L.crossZ, L.crossZ, L.outerCrossZ]) roads.push({ x0: -END_X, x1: END_X, z0: zc - L.crossHalf, z1: zc + L.crossHalf });
+  for (const lx of [-L.sideX - L.laneX, -L.laneX, L.laneX, L.sideX + L.laneX]) roads.push({ x0: lx - L.laneHalf, x1: lx + L.laneHalf, z0: -(END_Z - 6), z1: END_Z - 6 });
+  const out = [];
+  for (const c of colliders) {
+    if (c.kind === 'perimeter') { out.push(c); continue; }
+    if (c.type === 'circle') {
+      // bins / small props sitting on a lane edge: drop the collider if it stands on the driving surface
+      const onRoad = roads.some(r => c.x > r.x0 - c.r * 0.5 && c.x < r.x1 + c.r * 0.5 && c.z > r.z0 && c.z < r.z1);
+      if (!onRoad) out.push(c);
+      continue;
+    }
+    let pieces = [{ x0: c.x - c.hw, x1: c.x + c.hw, z0: c.z - c.hd, z1: c.z + c.hd }];
+    for (const r of roads) {
+      const next = [];
+      for (const b of pieces) {
+        if (b.x0 >= r.x1 || b.x1 <= r.x0 || b.z0 >= r.z1 || b.z1 <= r.z0) { next.push(b); continue; }
+        if (b.x0 < r.x0) next.push({ ...b, x1: r.x0 });
+        if (b.x1 > r.x1) next.push({ ...b, x0: r.x1 });
+        const ix0 = Math.max(b.x0, r.x0), ix1 = Math.min(b.x1, r.x1);
+        if (b.z0 < r.z0) next.push({ x0: ix0, x1: ix1, z0: b.z0, z1: r.z0 });
+        if (b.z1 > r.z1) next.push({ x0: ix0, x1: ix1, z0: r.z1, z1: b.z1 });
+      }
+      pieces = next;
+    }
+    for (const b of pieces) {
+      if (b.x1 - b.x0 < 0.05 || b.z1 - b.z0 < 0.05) continue;
+      out.push({ ...c, x: (b.x0 + b.x1) / 2, z: (b.z0 + b.z1) / 2, hw: (b.x1 - b.x0) / 2, hd: (b.z1 - b.z0) / 2 });
+    }
+  }
+  colliders.length = 0;
+  colliders.push(...out);
+}
+buildGrid(colliders); // spatial hash for O(1) nearby-collider lookups
 
 function resetCar() { vehicle.reset(2.2, -44, 0); chase.snap(vehicle); shadowDirty = true; }
 document.getElementById('reset').addEventListener('click', (e) => { resetCar(); e.currentTarget.blur(); });
@@ -222,14 +261,15 @@ function frame(forcedDt, draw = true) {
   // fixed physics substeps for stability
   const steps = 2, h = dt / steps;
   for (let i = 0; i < steps; i++) vehicle.update(h, input, colliders);
-  if (vehicle.hit && !prevHit) stats.collisions++;
-  prevHit = vehicle.hit; vehicle.hit = 0;
 
   if (fixed && fixedCams[fixed]) {
     camera.position.set(...fixedCams[fixed].pos); camera.lookAt(...fixedCams[fixed].look);
   } else {
     chase.update(dt, vehicle, block.occluders);
   }
+  if (vehicle.hit && !prevHit) stats.collisions++;
+  prevHit = vehicle.hit; vehicle.hit = 0;
+
   blob.position.set(vehicle.x, 0.015, vehicle.z); blob.rotation.z = -vehicle.heading;
 
   // speed-based FOV: widens up to +10 deg at top speed for a sense of pace

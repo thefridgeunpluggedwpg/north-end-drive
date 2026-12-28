@@ -4,7 +4,7 @@ import * as THREE from 'three';
 export const TUNE = {
   maxSpeed: 36.0,        // m/s ~ 130 km/h (was 28 ~ 101 km/h)
   maxReverse: 6.0,
-  accel: 20.0,           // was 11.5
+  accel: 15.2,           // was 20.0 (11.5 before that): eased off a little per Kyler
   brake: 26.0,
   reverseAccel: 3.5,
   drag: 0.12,            // was 0.24: lighter, keeps pulling at speed
@@ -27,7 +27,7 @@ export class Vehicle {
     this.vx = 0; this.vz = 0;
     this.steer = 0; this.speed = 0;
     this.wheelSpin = 0;
-    this.hit = 0;
+    this.hit = 0; this.impact = 0;
     this.roll = 0; this.pitch = 0; this.prevVf = 0;
     this.sync();
   }
@@ -80,35 +80,42 @@ export class Vehicle {
     this.sync();
   }
   collide(colliders) {
-    // three circles along the car axis
+    // Car as an oriented box (matches the 4.775 x 1.963 m body) tested against axis-aligned boxes and circles.
+    // Nearby colliders come from a spatial hash built once on the collider array, so each check is O(1).
+    const grid = colliders.grid || buildGrid(colliders);
     const f = this.forward;
-    const R = 1.02;
-    let hitAny = false;
-    for (const off of [-1.35, 0, 1.35]) {
-      let cx = this.x + f[0] * off, cz = this.z + f[1] * off;
-      for (const c of colliders) {
-        let nx = 0, nz = 0, pen = 0;
-        if (c.type === 'circle') {
-          const dx = cx - c.x, dz = cz - c.z, d = Math.hypot(dx, dz), rr = R + c.r;
-          if (d < rr) { nx = dx / (d || 1); nz = dz / (d || 1); pen = rr - d; }
-        } else {
-          const qx = THREE.MathUtils.clamp(cx, c.x - c.hw, c.x + c.hw);
-          const qz = THREE.MathUtils.clamp(cz, c.z - c.hd, c.z + c.hd);
-          const dx = cx - qx, dz = cz - qz, d = Math.hypot(dx, dz);
-          if (d > 1e-6) { if (d < R) { nx = dx / d; nz = dz / d; pen = R - d; } }
-          else { // centre inside box: push out along smallest axis
-            const px = c.hw - Math.abs(cx - c.x), pz = c.hd - Math.abs(cz - c.z);
-            if (px < pz) { nx = Math.sign(cx - c.x) || 1; pen = px + R; } else { nz = Math.sign(cz - c.z) || 1; pen = pz + R; }
-          }
-        }
-        if (pen > 0) {
-          this.x += nx * pen; this.z += nz * pen; cx += nx * pen; cz += nz * pen;
-          const vn = this.vx * nx + this.vz * nz;
-          if (vn < 0) { this.vx -= 1.25 * vn * nx; this.vz -= 1.25 * vn * nz; if (-vn > 2.5) hitAny = true; }
+    const fx = f[0], fz = f[1], rx = fz, rz = -fx; // right axis
+    const reach = Math.hypot(CAR_HALF_L, CAR_HALF_W) + 0.6;
+    const near = queryGrid(grid, this.x - reach, this.z - reach, this.x + reach, this.z + reach);
+    let impact = 0;
+    for (let iter = 0; iter < 3; iter++) {
+      let moved = false;
+      for (let k = 0; k < near.length; k++) {
+        const c = near[k];
+        const hit = c.type === 'circle' ? obbVsCircle(this.x, this.z, fx, fz, rx, rz, c) : obbVsAabb(this.x, this.z, fx, fz, rx, rz, c);
+        if (!hit) continue;
+        const { nx, nz, pen } = hit;
+        this.x += nx * pen; this.z += nz * pen; moved = true;
+        const vn = this.vx * nx + this.vz * nz;
+        if (vn < 0) {
+          const inward = -vn;
+          // gentle bounce only on firm hits, otherwise just stop the inward motion
+          const bounce = inward > 4 ? 0.12 : 0;
+          this.vx -= (1 + bounce) * vn * nx; this.vz -= (1 + bounce) * vn * nz;
+          // scrape friction along the surface so the car slides along fences/walls instead of sticking
+          const tx = -nz, tz = nx;
+          const vt = this.vx * tx + this.vz * tz;
+          const drop = Math.min(Math.abs(vt), 0.10 * inward + 0.02 * Math.abs(vt));
+          this.vx -= Math.sign(vt) * drop * tx; this.vz -= Math.sign(vt) * drop * tz;
+          if (inward > impact) impact = inward;
         }
       }
+      if (!moved) break;
     }
-    if (hitAny) this.hit = 1;
+    if (impact > 2.0) this.hit = Math.max(this.hit, Math.min(1, impact / 14));
+    // keep the scalar speed consistent with the resolved velocity
+    const nf = this.forward;
+    this.speed = this.vx * nf[0] + this.vz * nf[1];
   }
   sync() {
     this.model.position.set(this.x, 0, this.z);
@@ -119,4 +126,79 @@ export class Vehicle {
       if (w.front) w.pivot.rotation.y = this.steer;
     }
   }
+}
+
+// ---------- collision helpers ----------
+const CAR_HALF_L = 4.775 / 2, CAR_HALF_W = 1.963 / 2;
+const CELL = 8;
+
+export function buildGrid(colliders) {
+  const cells = new Map();
+  const key = (i, j) => i * 100000 + j;
+  colliders.forEach((c, idx) => {
+    const ex = c.type === 'circle' ? c.r : c.hw, ez = c.type === 'circle' ? c.r : c.hd;
+    const i0 = Math.floor((c.x - ex) / CELL), i1 = Math.floor((c.x + ex) / CELL);
+    const j0 = Math.floor((c.z - ez) / CELL), j1 = Math.floor((c.z + ez) / CELL);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const kk = key(i, j);
+      let arr = cells.get(kk); if (!arr) cells.set(kk, arr = []);
+      arr.push(idx);
+    }
+  });
+  const grid = { cells, key, stamp: new Int32Array(colliders.length), tick: 0, list: colliders };
+  Object.defineProperty(colliders, 'grid', { value: grid, enumerable: false, writable: true });
+  return grid;
+}
+
+const _near = [];
+function queryGrid(grid, x0, z0, x1, z1) {
+  _near.length = 0;
+  const t = ++grid.tick;
+  const i0 = Math.floor(x0 / CELL), i1 = Math.floor(x1 / CELL), j0 = Math.floor(z0 / CELL), j1 = Math.floor(z1 / CELL);
+  for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+    const arr = grid.cells.get(grid.key(i, j));
+    if (!arr) continue;
+    for (const idx of arr) if (grid.stamp[idx] !== t) { grid.stamp[idx] = t; _near.push(grid.list[idx]); }
+  }
+  return _near;
+}
+
+// Separating-axis test: oriented car box vs axis-aligned box. Normal points from the obstacle toward the car.
+function obbVsAabb(cx, cz, fx, fz, rx, rz, b) {
+  const dx = cx - b.x, dz = cz - b.z;
+  let best = Infinity, bnx = 0, bnz = 0;
+  // axes: world X, world Z, car forward, car right
+  for (let a = 0; a < 4; a++) {
+    let ax, az;
+    if (a === 0) { ax = 1; az = 0; } else if (a === 1) { ax = 0; az = 1; }
+    else if (a === 2) { ax = fx; az = fz; } else { ax = rx; az = rz; }
+    const rCar = CAR_HALF_L * Math.abs(fx * ax + fz * az) + CAR_HALF_W * Math.abs(rx * ax + rz * az);
+    const rBox = b.hw * Math.abs(ax) + b.hd * Math.abs(az);
+    const d = dx * ax + dz * az;
+    const overlap = rCar + rBox - Math.abs(d);
+    if (overlap <= 0) return null;
+    if (overlap < best) { best = overlap; const sgn = d < 0 ? -1 : 1; bnx = ax * sgn; bnz = az * sgn; }
+  }
+  return { nx: bnx, nz: bnz, pen: best };
+}
+
+// Oriented car box vs circle. Normal points from the circle toward the car.
+function obbVsCircle(cx, cz, fx, fz, rx, rz, c) {
+  const dx = c.x - cx, dz = c.z - cz;
+  const lx = dx * rx + dz * rz, lz = dx * fx + dz * fz; // circle centre in car local (right, forward)
+  const qx = Math.max(-CAR_HALF_W, Math.min(CAR_HALF_W, lx));
+  const qz = Math.max(-CAR_HALF_L, Math.min(CAR_HALF_L, lz));
+  const inside = qx === lx && qz === lz;
+  if (!inside) {
+    const ex = lx - qx, ez = lz - qz, d = Math.hypot(ex, ez);
+    if (d >= c.r) return null;
+    // push car away from circle: direction from circle centre to closest point, i.e. -(ex, ez) in local
+    const nlx = -ex / d, nlz = -ez / d;
+    return { nx: rx * nlx + fx * nlz, nz: rz * nlx + fz * nlz, pen: c.r - d };
+  }
+  // circle centre inside the car box: push out along the shallowest local axis
+  const px = CAR_HALF_W - Math.abs(lx), pz = CAR_HALF_L - Math.abs(lz);
+  let nlx = 0, nlz = 0, pen;
+  if (px < pz) { nlx = -(Math.sign(lx) || 1); pen = px + c.r; } else { nlz = -(Math.sign(lz) || 1); pen = pz + c.r; }
+  return { nx: rx * nlx + fx * nlz, nz: rz * nlx + fz * nlz, pen };
 }

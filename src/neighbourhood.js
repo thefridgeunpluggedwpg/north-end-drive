@@ -432,7 +432,7 @@ matPicketStrip.onBeforeCompile = (shader) => {
     if (lot.axis === 'z') { ccx = hx - lot.side * shift; hw = halfStreet; hd = alongHalf; }
     else { ccz = hz - lot.side * shift; hw = alongHalf; hd = halfStreet; }
     const roofTop = eaveY + (W / 2 + ov) * h.pitch;
-    colliders.push({ type: 'box', x: ccx, z: ccz, hw, hd });
+    colliders.push({ type: 'box', kind: 'house', x: ccx, z: ccz, hw, hd });
     occluders.push({ x: ccx, z: ccz, hw, hd, h: roofTop });
     houses.push({ lot, h, frontDist, doorX, toWorld, ry });
 
@@ -445,6 +445,8 @@ matPicketStrip.onBeforeCompile = (shader) => {
         const npk = Math.floor((b - a) / 0.22);
         for (let k = 0; k <= npk; k++) putAbs('picket', a + k * (b - a) / Math.max(1, npk), 0.47, fl, 0.03, 0.94, 0.09);
         for (const yy of [0.25, 0.7]) putAbs('picket', (a + b) / 2, yy, fl - 0.03, b - a, 0.07, 0.03);
+        const [f0x, f0z] = toWorld(a, fl), [f1x, f1z] = toWorld(b, fl);
+        colliders.push({ type: 'box', kind: 'fence', x: (f0x + f1x) / 2, z: (f0z + f1z) / 2, hw: Math.abs(f1x - f0x) / 2 + (lot.axis === 'z' ? 0.07 : 0), hd: Math.abs(f1z - f0z) / 2 + (lot.axis === 'z' ? 0 : 0.07) });
       }
     }
   }
@@ -461,6 +463,10 @@ matPicketStrip.onBeforeCompile = (shader) => {
       const [x, z] = toWorld(la, d);
       if (lot.axis === 'z') I.add('fence', mat4(x, fh / 2, z, 0, len, fh, 0.05));
       else I.add('fence', mat4(x, fh / 2, z, 0, 0.05, fh, len));
+    }
+    {
+      const [ax, az] = toWorld(la, f0), [bx2, bz2] = toWorld(la, f1);
+      colliders.push({ type: 'box', kind: 'fence', x: (ax + bx2) / 2, z: (az + bz2) / 2, hw: Math.abs(bx2 - ax) / 2 + (lot.axis === 'z' ? 0 : 0.07), hd: Math.abs(bz2 - az) / 2 + (lot.axis === 'z' ? 0.07 : 0) });
     }
     for (const yy of [fh * 0.25, fh * 0.8]) {
       const [x, z] = toWorld(la, (f0 + f1) / 2);
@@ -494,19 +500,20 @@ matPicketStrip.onBeforeCompile = (shader) => {
       I.add('roofGable', mat4(x, gh, z, Math.PI / 2, gw + 0.5, rng.range(0.8, 1.2), gd + 0.5), col(rng.pick(roofColours)));
       const [dx, dz] = toWorld(la, dist + gd / 2 + 0.03);
       I.add('garageDoor', mat4(dx, 1.0, dz, 0, 0.05, 2.0, 2.6));
-      colliders.push({ type: 'box', x, z, hw: gd / 2, hd: gw / 2 });
+      colliders.push({ type: 'box', kind: 'garage', x, z, hw: gd / 2, hd: gw / 2 });
       occluders.push({ x, z, hw: gd / 2, hd: gw / 2, h: gh + 1 });
     } else {
       I.add('walls', mat4(x, gh / 2, z, 0, gw, gh, gd), sc);
       I.add('roofGable', mat4(x, gh, z, 0, gw + 0.5, rng.range(0.8, 1.2), gd + 0.5), col(rng.pick(roofColours)));
       const [dx, dz] = toWorld(la, dist + gd / 2 + 0.03);
       I.add('garageDoor', mat4(dx, 1.0, dz, 0, 2.6, 2.0, 0.05));
-      colliders.push({ type: 'box', x, z, hw: gw / 2, hd: gd / 2 });
+      colliders.push({ type: 'box', kind: 'garage', x, z, hw: gw / 2, hd: gd / 2 });
       occluders.push({ x, z, hw: gw / 2, hd: gd / 2, h: gh + 1 });
     }
     if (rng.chance(0.6)) {
       const [bx, bz] = toWorld(la + gw / 2 + 0.8, dist + gd / 2 - 0.6);
       I.add('bin', mat4(bx, 0.52, bz, rng.range(-0.3, 0.3), 0.7, 1.05, 0.6), col(rng.chance(0.5) ? '#2d4a33' : '#28405e'));
+      colliders.push({ type: 'circle', kind: 'bin', x: bx, z: bz, r: 0.45 });
     }
   }
 
@@ -515,11 +522,29 @@ matPicketStrip.onBeforeCompile = (shader) => {
   const leafMat = std({ map: leafA, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.9 });
   leafMat.userData.surf = 'leaf';
   const treeSpots = [];
+  // Overhead-wire corridors: poles + wires run along the east boulevard of every NS street
+  // (x = street + roadHalf + 1.0) and the south boulevard of every EW street (z = street - crossHalf - 1.0).
+  const WIRE_CLEAR = 8.0; // minimum horizontal trunk clearance from any wire/pole line (m)
+  const wireLines = [
+    ...NS.map(xc => ({ axis: 'z', c: xc + (L.roadHalf + 1.0), a0: -ROAD_END_Z, a1: ROAD_END_Z })),
+    ...EW.map(zc => ({ axis: 'x', c: zc - (L.crossHalf + 1.0), a0: -ROAD_END_X, a1: ROAD_END_X })),
+  ];
+  const wireDist = (x, z) => {
+    let best = Infinity;
+    for (const w of wireLines) {
+      let d;
+      if (w.axis === 'z') { const zz = Math.max(w.a0, Math.min(w.a1, z)); d = Math.hypot(x - w.c, z - zz); }
+      else { const xx = Math.max(w.a0, Math.min(w.a1, x)); d = Math.hypot(x - xx, z - w.c); }
+      best = Math.min(best, d);
+    }
+    return best;
+  };
   const addTreeRow = (axis, c, a0, a1, skipBands) => {
     for (let a = a0; a < a1; a += 11.5) {
       const aa = a + rng.range(-1.2, 1.2);
       if (skipBands.some(([s0, s1]) => aa > s0 && aa < s1)) continue;
       const x = axis === 'z' ? c : aa, z = axis === 'z' ? aa : c;
+      if (wireDist(x, z) < WIRE_CLEAR) continue; // never plant in line with / under the overhead wires
       treeSpots.push({ x, z, s: rng.range(0.8, 1.25), r: rng.range(0, 1), tall: rng.range(0.85, 1.35), wide: rng.range(0.75, 1.15), thin: rng.chance(0.35), lean: rng.range(-0.05, 0.05) });
     }
   };
@@ -549,7 +574,7 @@ matPicketStrip.onBeforeCompile = (shader) => {
     const base = new THREE.Vector3(t.x, L.kerbTop - 0.02, t.z);
     const top = new THREE.Vector3(t.x + t.lean * trunkH, base.y + trunkH, t.z + t.lean * 0.5 * trunkH);
     I.add('trunk', branchM(base, top, 0.19 * t.s));
-    colliders.push({ type: 'circle', x: t.x, z: t.z, r: 0.22 });
+    colliders.push({ type: 'circle', kind: 'tree', x: t.x, z: t.z, r: 0.22 });
     const crownC = new THREE.Vector3(top.x, top.y + 2.05 * t.s * t.wide, top.z);
     const tips = [];
     const nb = low ? 3 : 4;
@@ -596,7 +621,7 @@ matPicketStrip.onBeforeCompile = (shader) => {
       I.add('pole', mat4(x, 4.75, z, 0, 1, 9.5, 1));
       if (axis === 'z') { I.add('crossarm', mat4(x, 8.7, z, 0, 0.12, 0.12, 2.2)); I.add('crossarm', mat4(x, 8.0, z, 0, 0.12, 0.12, 1.6)); }
       else { I.add('crossarm', mat4(x, 8.7, z, 0, 2.2, 0.12, 0.12)); I.add('crossarm', mat4(x, 8.0, z, 0, 1.6, 0.12, 0.12)); }
-      colliders.push({ type: 'circle', x, z, r: 0.22 });
+      colliders.push({ type: 'circle', kind: 'pole', x, z, r: 0.22 });
     }
     for (let i = 0; i < pts.length - 1; i++) {
       if (pts[i + 1] - pts[i] > 40) continue; // don't string wires across intersections
@@ -687,11 +712,12 @@ matPicketStrip.onBeforeCompile = (shader) => {
       const fx = back - s * 0.04;
       I.add('door', mat4(fx, fy + 1.0, zz + rng.range(-1.5, 1.5), 0, 0.06, 2.0, 0.95), col(rng.pick(doorColours)));
       for (const dz of [-2.6, 2.6]) I.add('glass', mat4(fx, fy + 1.7, zz + dz, 0, 0.06, 1.3, 0.95));
-      colliders.push({ type: 'box', x: cx, z: zz, hw: d / 2, hd: w / 2 });
+      colliders.push({ type: 'box', kind: 'house', x: cx, z: zz, hw: d / 2, hd: w / 2 });
       occluders.push({ x: cx, z: zz, hw: d / 2, hd: w / 2, h: fy + wallH + rh });
       // yard fence along the lane behind each house
       const fxp = laneOuter + s * 0.7;
       I.add('fence', mat4(fxp, 0.75, zz, 0, 0.05, 1.5, 13.6));
+      colliders.push({ type: 'box', kind: 'fence', x: fxp, z: zz, hw: 0.07, hd: 6.8 });
     }
   }
 

@@ -416,7 +416,7 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
     // collider in world: axis-aligned since rotation is +-90 deg
     const hw = D / 2 + (h.porch !== 'stoop' ? 1.1 : 0.3), hd = W / 2 + 0.2;
     const cx = h.side * (L.lotFront + h.setback + D / 2 - (h.porch !== 'stoop' ? 1.1 : 0.3));
-    colliders.push({ type: 'box', x: cx, z: h.z, hw, hd });
+    colliders.push({ type: 'box', kind: 'house', x: cx, z: h.z, hw, hd });
     occluders.push({ x: cx, z: h.z, hw, hd, h: eaveY + roofH });
     h.world = { x, z: h.z, ry, frontX: h.side * (L.lotFront + h.setback), doorX };
   }
@@ -472,6 +472,7 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
         }
         const np = Math.floor((b - a) / 2.2);
         for (let k = 0; k <= np; k++) B.add(h.fenceFront === 'picket' ? picketMat : matMetal, boxAt(0.09, hgt + 0.14, 0.09, fx, (hgt + 0.14) / 2, a + k * (b - a) / Math.max(1, np)));
+        colliders.push({ type: 'box', kind: 'fence', x: fx, z: (a + b) / 2, hw: 0.07, hd: (b - a) / 2 });
       }
     }
     // side fence between lots, from front yard back to lane
@@ -489,9 +490,9 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
       for (const yy of [fh * 0.25, fh * 0.8]) B.add(fenceMat, boxAt(len, 0.08, 0.03, (x0 + x1) / 2, yy, zf - 0.025));
       const npo = Math.ceil(len / 2.4);
       for (let k = 0; k <= npo; k++) B.add(matDarkWood, boxAt(0.1, fh + 0.12, 0.1, xa + k * len / npo, (fh + 0.12) / 2, zf));
+      colliders.push({ type: 'box', kind: 'fence', x: (x0 + x1) / 2, z: zf, hw: len / 2, hd: 0.07 });
     }
   }
-
   // ---------- boulevard trees: varied height, crown shape, visible branches, lighter bark ----------
   const rngTree = makeRng(seed + 5);
   const leafA = leafTexture(low ? 128 : 256, 71, [186, 138, 52]);
@@ -499,6 +500,9 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
   for (const sx of [-1, 1]) for (let z = zA + 5; z < zB - 3; z += 11.5) {
     const zz = z + rngTree.range(-1.2, 1.2);
     if (zz < -46 && zz > -56) continue; // keep the start view clear
+    if (sx > 0) continue; // east boulevard carries the power poles and overhead wires: no trees in line with the wires
+    // keep >= 8 m from the wire lines on the south boulevards of the cross streets (z = crossZ - crossHalf - 1)
+    if ([-L.crossZ, L.crossZ].some(zc => Math.abs(zz - (zc - (L.crossHalf + 1.0))) < 8.0)) continue;
     treeSpots.push({ x: sx * (L.roadHalf + 1.05), z: zz, s: rngTree.range(0.8, 1.25), r: rngTree(), tall: rngTree.range(0.85, 1.35), wide: rngTree.range(0.75, 1.15), thin: rngTree.chance(0.35), lean: rngTree.range(-0.05, 0.05) });
   }
   const barkLight = std({ map: bark, color: 0xc9b79c, roughness: 0.95 });
@@ -524,7 +528,7 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
     const base = new THREE.Vector3(t.x, L.kerbTop - 0.02, t.z);
     const top = new THREE.Vector3(t.x + t.lean * trunkH, base.y + trunkH, t.z + t.lean * 0.5 * trunkH);
     branch(base, top, 0.19 * t.s, 0.11 * t.s);
-    colliders.push({ type: 'circle', x: t.x, z: t.z, r: 0.22 });
+    colliders.push({ type: 'circle', kind: 'tree', x: t.x, z: t.z, r: 0.22 });
     // canopy raised so the leaf cards sit over the branch tips instead of below them
     const crownC = new THREE.Vector3(top.x, top.y + 2.05 * t.s * t.wide, top.z);
     const tips = [];
@@ -575,7 +579,7 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
     B.add(matPole, place(new THREE.CylinderGeometry(0.13, 0.18, 9.5, 8), { x, y: 4.75, z }));
     B.add(matPole, boxAt(0.12, 0.12, 2.2, x, 8.7, z));
     B.add(matPole, boxAt(0.12, 0.12, 1.6, x, 8.0, z));
-    colliders.push({ type: 'circle', x, z, r: 0.22 });
+    colliders.push({ type: 'circle', kind: 'pole', x, z, r: 0.22 });
     if (rngFence.chance(0.5)) B.add(matMetal, place(new THREE.CylinderGeometry(0.28, 0.28, 0.7, 10), { x: x - 0.35, y: 7.3, z }));
   }
   const wireMat = new THREE.LineBasicMaterial({ color: 0x1a1a1a });
@@ -603,13 +607,13 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
     if (rngClutter.chance(0.7)) {
       const bx = s * (L.laneX - L.laneHalf - 1.0), bz = h.z + rngClutter.range(-3, 3);
       B.add(rngClutter.chance(0.5) ? matBin : matBinBlue, boxAt(0.7, 1.05, 0.6, bx, 0.52, bz, rngClutter.range(-0.3, 0.3)));
-      colliders.push({ type: 'circle', x: bx, z: bz, r: 0.45 });
+      colliders.push({ type: 'circle', kind: 'bin', x: bx, z: bz, r: 0.45 });
     }
   }
   // hydrant, mailbox-like boxes avoided (no text), a bench? keep simple: hydrants
   for (const [x, z] of [[-(L.roadHalf + 1.0), -22], [L.roadHalf + 1.0, 30]]) {
     B.add(std({ color: 0x9e2b22, roughness: 0.6 }), place(new THREE.CylinderGeometry(0.14, 0.16, 0.7, 10), { x, y: L.kerbTop + 0.35, z }));
-    colliders.push({ type: 'circle', x, z, r: 0.2 });
+    colliders.push({ type: 'circle', kind: 'hydrant', x, z, r: 0.2 });
   }
   // street name blade at the north-east corner: blank coloured blades, no names
   {
@@ -647,6 +651,8 @@ export function buildBlock(scene, { seed = 1907, quality = 'high' } = {}) {
       const roofG = gable(gw + 0.5, gd + 0.5, rngFar.range(0.8, 1.2)); roofG.rotateY(Math.PI / 2);
       B.add(farRoof, place(roofG, { x: gx, y: gh, z: gz }), 1.4);
       B.add(garageDoor, boxAt(0.05, 2.0, 2.6, s * (L.laneX - L.laneHalf - 0.37), 1.0, gz + rngFar.range(-1, 1)));
+      colliders.push({ type: 'box', kind: 'garage', x: gx, z: gz, hw: gd / 2, hd: gw / 2 });
+      occluders.push({ x: gx, z: gz, hw: gd / 2, hd: gw / 2, h: gh + 1.2 });
     }
     // row of houses on the far side of each back lane, facing the lane
     // (replaced by the detailed neighbourhood blocks in neighbourhood.js)

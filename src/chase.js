@@ -10,7 +10,7 @@ export class ChaseCamera {
     this.dist = 6.6; this.height = 2.55; this.lookAhead = 5.2; this.lookHeight = 1.05;
     this.pos = new THREE.Vector3(); this.look = new THREE.Vector3();
     this.yaw = 0; this.initialised = false;
-    this.pull = 1;
+    this.pull = 1; this.shake = 0; this.shakeT = 0;
   }
   snap(v) { this.initialised = false; this.update(1 / 60, v, []); }
   update(dt, v, occluders) {
@@ -40,6 +40,15 @@ export class ChaseCamera {
     this.pos.lerp(goal, kp);
     this.look.lerp(lookGoal, kl);
     this.camera.position.copy(this.pos);
+    // subtle bump on impact: short decaying shake, stronger for harder hits
+    if (v.hit > 0) this.shake = Math.max(this.shake, 0.05 + 0.13 * v.hit);
+    if (this.shake > 0.002) {
+      this.shakeT += dt;
+      const a = this.shake * Math.exp(-this.shakeT * 9);
+      this.camera.position.x += Math.sin(this.shakeT * 70) * a;
+      this.camera.position.y += Math.sin(this.shakeT * 53 + 1.3) * a * 0.7;
+      this.shake = a;
+    } else { this.shake = 0; this.shakeT = 0; }
     this.camera.lookAt(this.look);
   }
 }
