@@ -7,6 +7,9 @@ import { ChaseCamera } from './chase.js';
 import { feel, mountFeel } from './feel.js';
 import { applyPolish } from './polish.js';
 import { buildNeighbourhood } from './neighbourhood.js';
+import { createSky } from './sky.js';
+import { buildVista } from './vista.js';
+import { createBoundary, northEndExits } from './boundary.js';
 
 const params = new URLSearchParams(location.search);
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
@@ -126,7 +129,11 @@ function updateSmoke(dt) {
 }
 
 // rendering polish pass (visual only)
+// sky + vista beyond the map edge (visual only)
+const skyFx = createSky({ scene, sunDirection: sun.position.clone(), low });
+const vista = buildVista(scene, { bounds: { x: LAYOUT.boundX, z: LAYOUT.boundZ }, low });
 const polish = applyPolish({ renderer, scene, camera, block, carModel, low, sun });
+skyFx.applyFog(scene);
 let polishPR = -1;
 function renderFrame() {
   const pr = renderer.getPixelRatio();
@@ -269,7 +276,10 @@ function readInput(dt = 1 / 60) {
 const colliders = block.colliders;
 // world boundary: keep the car on the drivable area loosely (outer grass edge)
 const BX = LAYOUT.boundX, BZ = LAYOUT.boundZ;
-colliders.push({ type: 'box', kind: 'perimeter', x: 0, z: BZ, hw: BX + 2, hd: 1 }, { type: 'box', kind: 'perimeter', x: 0, z: -BZ, hw: BX + 2, hd: 1 }, { type: 'box', kind: 'perimeter', x: BX, z: 0, hw: 1, hd: BZ + 2 }, { type: 'box', kind: 'perimeter', x: -BX, z: 0, hw: 1, hd: BZ + 2 });
+// soft invisible boundary (boundary.js) does the stopping; the old hard walls stay only as a safety net 6 m behind it
+const boundary = createBoundary({ bounds: { x: BX, z: BZ }, exits: northEndExits() });
+colliders.push(...boundary.safetyColliders(6));
+boundary.addBarricades(scene, { low });
 // keep every driving surface clear: clip collider parts that spill onto roads, intersections or back lanes
 {
   const L = LAYOUT;
@@ -417,6 +427,7 @@ function frame(forcedDt, draw = true) {
     while (physAcc >= PHYS_H - 1e-9 && steps < 4) {
       savePrevPose();
       vehicle.update(PHYS_H, input, colliders);
+      boundary.applyCar(vehicle, PHYS_H);
       physAcc -= PHYS_H; steps++;
     }
     if (physAcc > PHYS_H) physAcc = PHYS_H;
@@ -451,6 +462,7 @@ function frame(forcedDt, draw = true) {
   }
   if (shadowDirty) { renderer.shadowMap.needsUpdate = true; shadowDirty = false; shadowRedraws++; }
 
+  skyFx.update(dt, camera);
   if (draw) renderFrame();
 
   // frame rate + resolution governor
@@ -550,5 +562,5 @@ if (window.visualViewport) visualViewport.addEventListener('resize', onResize);
 mountFeel((open) => { clearControls(); if (!open) lastFrameTime = performance.now(); });
 document.addEventListener('visibilitychange', () => { lastFrameTime = performance.now(); });
 Object.defineProperties(window, { pixelRatio: { get: () => pixelRatio }, shadowRedraws: { get: () => shadowRedraws } });
-Object.assign(window, { renderer, scene, camera, vehicle, block, hood, chase, autopilot, stats, resetCar, quality });
+Object.assign(window, { renderer, scene, camera, vehicle, block, hood, chase, autopilot, stats, resetCar, quality, boundary, vista, skyFx });
 document.getElementById('loading').hidden = true; window.__ready = true;
