@@ -1,65 +1,25 @@
 import { TUNE } from './vehicle.js';
+import { DIALS, applyDrivingDials } from './driving-dials.js';
 
-export const CAMERA = { height: 6.0, lookAhead: 6.5, follow: 100, lag: 0, stable: false };
-const KEY = 'ned-feel-v1';
-
-// key, label, min, max, step, unit
-const FIELDS = [
-  ['steer', 'Steering speed', 1, 30, 0.1, ''],
-  ['top', 'Steering at top speed', 10, 100, 1, '%'],
-  ['grip', 'Grip', 5, 40, 0.5, ''],
-  ['follow', 'Camera follow tightness', 0, 100, 1, '%'],
-  ['lag', 'Camera rotation lag', 0, 100, 1, '%'],
-  ['throttle', 'Throttle response', 10, 100, 1, '%'],
-  ['brake', 'Brake strength', 10, 45, 1, ''],
-  ['height', 'Camera height', 2.5, 10, 0.1, ' m'],
-  ['look', 'Look-ahead distance', 2, 16, 0.5, ' m'],
-];
-const cam = { follow: 100, lag: 0, height: 6, look: 6.5 };
-export const PRESETS = {
-  Current: { note: 'Previous driving tune, with direct steering and the higher camera.', yaw: 16, roll: 1, values: { ...cam, steer: 3.6, top: 28, grip: 30, throttle: 100, brake: 26 } },
-  'Saints Row': { note: 'Quick, responsive and arcadey. Strong grip with a little looseness in hard turns.', yaw: 32, roll: 1.2, values: { ...cam, steer: 11, top: 55, grip: 22, throttle: 100, brake: 30 } },
-  GTA: { note: 'Heavier car: builds speed and steering gradually, with more body roll.', yaw: 22, roll: 3.2, values: { ...cam, follow: 92, steer: 2.2, top: 38, grip: 20, throttle: 38, brake: 22 } },
-  Arcade: { note: 'Very direct. Near-instant steering, tight grip and plenty of steering at speed.', yaw: 52, roll: 0.8, values: { ...cam, steer: 30, top: 85, grip: 40, throttle: 100, brake: 34 } },
-  Precise: { note: 'Small steering at high speed, gentle pedal build-up and a steady camera.', yaw: 11, roll: 0.5, stable: true, values: { ...cam, steer: 7, top: 16, grip: 36, throttle: 48, brake: 24 } },
-};
-
-let state = { preset: 'Current', base: 'Current', values: { ...PRESETS.Current.values } };
+export const CAMERA = { height: 6.0, distance: 9.2, lookAhead: 6.5, follow: 100, lag: 0, stable: false };
+const KEY = 'ned-feel-dials-v2'; // v1.2.0 starts everyone on the new arcade default
+const state = Object.fromEntries(DIALS.map(([k]) => [k, 50]));
 try {
   const s = JSON.parse(localStorage.getItem(KEY) || 'null');
-  if (s && PRESETS[s.base] && s.values) {
-    const values = { ...PRESETS[s.base].values };
-    for (const [k, , min, max] of FIELDS) {
-      const n = s.values[k];
-      if (typeof n === 'number' && Number.isFinite(n)) values[k] = Math.min(max, Math.max(min, n));
-    }
-    state = { preset: s.preset === 'Custom' ? 'Custom' : s.base, base: s.base, values };
+  if (s && typeof s === 'object') for (const [k] of DIALS) {
+    const n = s[k];
+    if (typeof n === 'number' && Number.isFinite(n)) state[k] = Math.min(100, Math.max(0, n));
   }
 } catch {}
 
-function apply() {
-  const v = state.values, p = PRESETS[state.base];
-  TUNE.steerRate = v.steer;
-  TUNE.steerReturn = v.steer * (7.5 / 3.6);
-  TUNE.steerHighFrac = v.top / 100;
-  TUNE.laneYawAccel = p.yaw * Math.min(3, v.top / p.values.top);
-  TUNE.grip = v.grip;
-  TUNE.throttleResponse = v.throttle;
-  TUNE.brake = v.brake;
-  TUNE.rollScale = p.roll;
-  Object.assign(CAMERA, { height: v.height, lookAhead: v.look, follow: v.follow, lag: v.lag, stable: !!p.stable });
-}
-function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {} }
+function apply(){applyDrivingDials(state,TUNE,CAMERA);}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(state));}catch{}}
 apply();
 
-export const feel = { open: false, isStable: () => CAMERA.stable, throttle: () => state.values.throttle, precise: () => state.base === 'Precise' };
-export function feelText() {
-  const v = state.values;
-  const name = state.preset === 'Custom' ? 'Custom/' + state.base : state.preset;
-  return 'NED ' + name + ' | ' + FIELDS.map(([k]) => k + '=' + +v[k].toFixed(1)).join(' ');
-}
+export const feel={open:false,isStable:()=>CAMERA.stable,throttle:()=>100,precise:()=>false};
+export function feelText(){return 'NED 1.2.0 | '+DIALS.map(([k,label])=>label+'='+Math.round(state[k])).join(' | ');}
 
-export function mountFeel(onToggle = () => {}) {
+export function mountFeel(onToggle=()=>{}) {
   const gear = document.createElement('button');
   gear.id = 'feel-open'; gear.type = 'button';
   gear.setAttribute('aria-label', 'Feel settings');
@@ -76,49 +36,95 @@ export function mountFeel(onToggle = () => {}) {
   gear.querySelector('svg').innerHTML = '<path fill="currentColor" fill-rule="evenodd" d="' + path + 'Z M20 16a4 4 0 1 0-8 0 4 4 0 1 0 8 0Z"/>';
   document.getElementById('hud').appendChild(gear);
 
-  const panel = document.createElement('section');
-  panel.id = 'feel'; panel.hidden = true;
-  panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Driving feel');
-  panel.innerHTML = '<i class="feel-screw s1"></i><i class="feel-screw s2"></i><i class="feel-screw s3"></i><i class="feel-screw s4"></i>' +
-    '<header><div><h2>Driving feel</h2><span id="feel-state"></span></div><button type="button" id="feel-close">Back to road</button></header>' +
-    '<div class="feel-body"><div class="feel-side"><div class="feel-presets"></div><p id="feel-note"></p><p class="feel-pedhelp">Pedals: slide your thumb up for more, down for less.</p></div>' +
-    '<div class="feel-sliders">' + FIELDS.map(([k, label, min, max, step]) =>
-      '<label class="feel-row' + (k === 'height' ? ' feel-cam' : '') + '"><span>' + label + '</span><output id="feel-out-' + k + '"></output><input type="range" id="feel-' + k + '" min="' + min + '" max="' + max + '" step="' + step + '" aria-label="' + label + '"></label>').join('') +
-    '</div></div><footer><span class="feel-saved">Paused · saved on this device</span><button type="button" id="feel-copy">Copy settings</button></footer>' +
+  const panel=document.createElement('section');
+  panel.id='feel';panel.hidden=true;
+  panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');panel.setAttribute('aria-label','Driving feel');
+  const ticks=Array.from({length:11},(_,i)=>'<line x1="0" y1="-57" x2="0" y2="'+(i===5?-46:i%5===0?-48:-51)+'" transform="rotate('+(-135+i*27)+')" class="'+(i===5?'dial-mid':'')+'"/>').join('');
+  const ridges=Array.from({length:18},(_,i)=>'<rect x="-3" y="-38" width="6" height="10" rx="2" fill="#514538" transform="rotate('+i*20+')"/>').join('');
+  panel.innerHTML='<i class="feel-screw s1"></i><i class="feel-screw s2"></i><i class="feel-screw s3"></i><i class="feel-screw s4"></i>'+
+    '<header><div><h2>Driving feel</h2></div><button type="button" id="feel-close">Back to road</button></header>'+
+    '<div class="feel-body"><svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>'+
+    '<radialGradient id="dial-metal" cx="35%" cy="25%" r="75%"><stop offset="0" stop-color="#f3ead5"/><stop offset=".45" stop-color="#a9a08d"/><stop offset=".7" stop-color="#e1d7bf"/><stop offset="1" stop-color="#575044"/></radialGradient>'+
+    '<radialGradient id="dial-knob" cx="35%" cy="25%" r="80%"><stop offset="0" stop-color="#62574a"/><stop offset=".45" stop-color="#322b24"/><stop offset="1" stop-color="#17130f"/></radialGradient></defs></svg>'+
+    '<div class="feel-dials">'+DIALS.map(([k,label,lo,hi])=>
+      '<div class="feel-cell"><div class="feel-label" id="feel-label-'+k+'">'+label+'</div>'+
+      '<div class="feel-dial" id="feel-'+k+'" role="slider" tabindex="0" aria-labelledby="feel-label-'+k+'" aria-valuemin="0" aria-valuemax="100" aria-orientation="horizontal" aria-describedby="feel-help">'+
+      '<svg viewBox="-65 -65 130 130" aria-hidden="true"><g class="dial-ticks">'+ticks+'</g>'+
+      '<circle r="44" fill="url(#dial-metal)" stroke="#30291f" stroke-width="2"/><circle cy="2" r="38" fill="#17130f"/>'+
+      '<g id="feel-rotor-'+k+'"><circle r="37" fill="#211b16"/>'+ridges+
+      '<circle r="31" fill="url(#dial-knob)" stroke="#0e0c09" stroke-width="1.5"/>'+
+      '<rect x="-3.5" y="-33" width="7" height="23" rx="3" fill="#b34e35" stroke="#edddb9" stroke-width="1.5"/>'+
+      '<circle r="5" fill="#211c16" stroke="#675b4a"/></g></svg></div>'+
+      '<div class="feel-ends"><span>'+lo+'</span><span>'+hi+'</span></div></div>').join('')+
+    '</div><p id="feel-help">Drag up or right to turn a dial. Double-tap to centre it.</p></div>'+
+    '<footer><button type="button" id="feel-reset">Reset</button><span class="feel-saved">Paused · autosaved</span><button type="button" id="feel-copy">Copy settings</button></footer>'+
     '<textarea id="feel-text" readonly hidden aria-label="Settings to copy"></textarea>';
   document.body.appendChild(panel);
-  const presets = panel.querySelector('.feel-presets');
-  for (const name of Object.keys(PRESETS)) {
-    const b = document.createElement('button');
-    b.type = 'button'; b.textContent = name; b.dataset.preset = name;
-    b.addEventListener('click', () => {
-      // Keep the driver's camera framing when trying another driving style.
-      const { height, look } = state.values;
-      state = { preset: name, base: name, values: { ...PRESETS[name].values, height, look } };
-      apply(); save(); render();
-    });
-    presets.appendChild(b);
-  }
-  function render() {
-    for (const [k, , min, max, , unit] of FIELDS) {
-      const el = panel.querySelector('#feel-' + k), n = state.values[k];
-      el.value = String(n);
-      el.style.setProperty('--fill', ((n - min) / (max - min) * 100) + '%');
-      panel.querySelector('#feel-out-' + k).textContent = +n.toFixed(1) + unit;
+  function render(){
+    for(const [k,,lo,hi] of DIALS){
+      const el=panel.querySelector('#feel-'+k),n=state[k];
+      el.setAttribute('aria-valuenow',String(n));
+      const word=n===50?'Default':n===0?lo:n===100?hi:n<50?'Toward '+lo.toLowerCase():'Toward '+hi.toLowerCase();
+      el.setAttribute('aria-valuetext',word+', '+Math.round(n)+' of 100');
+      panel.querySelector('#feel-rotor-'+k).setAttribute('transform','rotate('+(-135+n*2.7)+')');
     }
-    for (const b of presets.children) b.setAttribute('aria-pressed', String(b.dataset.preset === state.preset));
-    panel.querySelector('#feel-state').textContent = state.preset === 'Custom' ? 'Custom · from ' + state.base : state.preset;
-    panel.querySelector('#feel-note').textContent = PRESETS[state.base].note;
-    panel.querySelector('#feel-text').hidden = true;
-    panel.querySelector('#feel-copy').textContent = 'Copy settings';
+    panel.querySelector('#feel-text').hidden=true;
+    panel.querySelector('#feel-copy').textContent='Copy settings';
   }
-  for (const [k] of FIELDS) {
-    panel.querySelector('#feel-' + k).addEventListener('input', (e) => {
-      state.values[k] = Number(e.target.value);
-      state.preset = 'Custom';
-      apply(); save(); render();
+  function set(k,n){
+    n=Math.round(Math.min(100,Math.max(0,n)));
+    if(state[k]===n)return;
+    state[k]=n;apply();save();render();
+  }
+  for(const [k] of DIALS){
+    const el=panel.querySelector('#feel-'+k);
+    let drag=null,lastTap=0;
+    el.addEventListener('pointerdown',e=>{
+      if(drag||(e.pointerType==='mouse'&&e.button!==0))return;
+      e.preventDefault();el.focus({preventScroll:true});
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,start:state[k],moved:false,axis:null};
+      el.setPointerCapture(e.pointerId);el.classList.add('turning');
+    });
+    el.addEventListener('pointermove',e=>{
+      if(!drag||e.pointerId!==drag.id)return;
+      const dx=e.clientX-drag.x,dy=drag.y-e.clientY;
+      if(Math.hypot(dx,dy)>6)drag.moved=true;
+      if(!drag.moved)return;
+      if(!drag.axis)drag.axis=Math.abs(dx)>Math.abs(dy)?'x':'y';
+      const travel=Math.max(130,Math.min(190,el.clientWidth*1.15));
+      let n=drag.start+(drag.axis==='x'?dx:dy)/travel*100;
+      if(Math.abs(n-50)<=2)n=50;
+      set(k,n);
+    });
+    const end=e=>{
+      if(!drag||e.pointerId!==drag.id)return;
+      if(e.type==='pointerup'&&!drag.moved){
+        const now=performance.now();
+        if(now-lastTap<350){set(k,50);lastTap=0;}else lastTap=now;
+      }else lastTap=0;
+      drag=null;el.classList.remove('turning');
+    };
+    for(const type of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(type,end);
+    el.addEventListener('wheel',e=>{
+      e.preventDefault();
+      const delta=Math.abs(e.deltaY)>=Math.abs(e.deltaX)?-e.deltaY:e.deltaX;
+      if(delta)set(k,state[k]+Math.sign(delta)*5);
+    },{passive:false});
+    el.addEventListener('keydown',e=>{
+      let n=state[k];
+      if(e.code==='ArrowUp'||e.code==='ArrowRight')n+=5;
+      else if(e.code==='ArrowDown'||e.code==='ArrowLeft')n-=5;
+      else if(e.code==='Home')n=0;
+      else if(e.code==='End')n=100;
+      else if(e.code==='Backspace'||e.code==='Delete')n=50;
+      else return;
+      e.preventDefault();e.stopPropagation();set(k,n);
     });
   }
+  panel.querySelector('#feel-reset').addEventListener('click',()=>{
+    for(const [k] of DIALS)state[k]=50;
+    apply();save();render();
+  });
   function toggle(open) {
     feel.open = open; panel.hidden = !open;
     gear.setAttribute('aria-expanded', String(open));
@@ -135,7 +141,10 @@ export function mountFeel(onToggle = () => {}) {
   panel.querySelector('#feel-copy').addEventListener('click', async () => {
     const text = feelText(), area = panel.querySelector('#feel-text'), btn = panel.querySelector('#feel-copy');
     let ok = false;
-    try { await navigator.clipboard.writeText(text); ok = true; } catch {}
+    try {
+      await Promise.race([navigator.clipboard.writeText(text), new Promise((_, reject) => setTimeout(() => reject(new Error('Clipboard timeout')), 600))]);
+      ok = true;
+    } catch {}
     if (!ok) {
       area.hidden = false; area.value = text; area.focus(); area.select();
       try { ok = document.execCommand('copy'); } catch {}

@@ -1,33 +1,43 @@
 // Arcade driving: bicycle-model yaw, speed-sensitive steering, lateral grip, simple circle-vs-shape collision.
+// Reusable driver: coordinates are world-space; the caller supplies input and nearby colliders.
 import * as THREE from 'three';
 
 export const TUNE = {
   maxSpeed: 36.0,        // m/s ~ 130 km/h (was 28 ~ 101 km/h)
   maxReverse: 8.0,       // m/s ~ 29 km/h (was 6.0 ~ 21.6 km/h): backing up is quicker
-  accel: 15.2,           // was 20.0 (11.5 before that): eased off a little per Kyler
-  brake: 26.0,
-  reverseAccel: 8.5,     // was 3.5: brisk reverse pull
+  accel: 18.0,           // was 20.0 (11.5 before that): eased off a little per Kyler
+  brake: 31.0,
+  reverseAccel: 9.5,     // was 3.5: brisk reverse pull
   drag: 0.12,            // was 0.24: lighter, keeps pulling at speed
   rolling: 0.3,          // was 0.6
   wheelbase: 2.7,
-  maxSteer: 0.40,        // rad at low speed (was 0.41): more confident arcade turn-in
-  steerHighFrac: 0.28,   // fraction of maxSteer left at top speed
-  steerRate: 3.6,        // turn-in (was 2.6): snappy Saints Row 2-style response
-  steerReturn: 7.5,     // return-to-centre / reversing direction (was 5.0)
-  grip: 30.0,            // planted 4x4-style lateral grip (was 10.0)
-  driftGrip: 1.7,        // rear grip while holding Drift (handbrake) + steering
+  maxSteer: 0.41,        // rad at low speed (was 0.41): more confident arcade turn-in
+  steerHighFrac: 0.50,   // fraction of maxSteer left at top speed
+  steerRate: 11.0,        // turn-in (was 2.6): snappy Saints Row 2-style response
+  steerReturn: 19.8,     // return-to-centre / reversing direction (was 5.0)
+  grip: 32.0,            // planted 4x4-style lateral grip (was 10.0)
+  driftGrip: 2.5,        // rear grip while holding Drift (handbrake) + steering
   driftYawKick: 0.85,    // rad/s extra yaw that steps the tail out
-  maxDriftSlip: 0.60,    // rad (~34 deg) slip clamp while drifting: stylish, no spin-outs
-  laneYawAccel: 16.0,    // m/s^2: caps yaw rate outside drift as speed rises
+  maxDriftSlip: 30 * Math.PI / 180,    // rad (~34 deg) slip clamp while drifting: stylish, no spin-outs
+  laneYawAccel: 28.0,    // m/s^2: caps yaw rate outside drift as speed rises
   yawDamping: 18.0,      // smooths yaw outside drift; no overshoot
   throttleResponse: 100,
-  rollScale: 1,
+  rollScale: 0.85,
+  keyThrottleRate: 40,
+  keySteerRate: 24,
+  driftDrag: 1.2,
+  driftMaxYaw: 1.9,
   maxSlip: 0.025,         // rad slip clamp otherwise
 };
 
 export class Vehicle {
-  constructor(model) {
+  // Optional configuration for reuse: dimensions, tuning and a collision query.
+  // collisionQuery(minX, minZ, maxX, maxZ) returns nearby box/circle colliders.
+  constructor(model, options = {}) {
     this.model = model;
+    this.tune = options.tune || TUNE;
+    this.dimensions = { ...DEFAULT_DIMENSIONS, ...options.dimensions };
+    this.collisionQuery = options.collisionQuery || null;
     this.reset(0, -44, 0);
   }
   reset(x, z, heading) {
@@ -42,7 +52,7 @@ export class Vehicle {
   }
   get forward() { return [Math.sin(this.heading), Math.cos(this.heading)]; }
   update(dt, input, colliders) {
-    const T = TUNE;
+    const T = this.tune;
     if (!(dt > 0)) return;
     const f = this.forward;
     let vf = this.vx * f[0] + this.vz * f[1];
@@ -74,18 +84,19 @@ export class Vehicle {
     const returning = Math.abs(target) < Math.abs(this.steer) || (target * this.steer < 0);
     const rate = returning ? T.steerReturn : T.steerRate;
     this.steer += (target - this.steer) * (1 - Math.exp(-rate * dt * 2.2));
-    let yawRate = (vf / T.wheelbase) * Math.tan(this.steer);
+    let yawRate = (vf / (this.dimensions.wheelbase ?? T.wheelbase)) * Math.tan(this.steer);
     // arcade drift: handbrake + steering at speed breaks rear grip and kicks the tail out
     const driftHeld = !!input.drift && vf > 5.0;
     const steerAmt = Math.min(1, Math.abs(this.steer) / Math.max(0.05, T.maxSteer * speedFactor));
     const wantDrift = driftHeld && Math.abs(cmd) > 0.1 ? 1 : 0;
-    this.driftAmount += (wantDrift - this.driftAmount) * (1 - Math.exp(-(wantDrift ? 9 : 12) * dt));
+    this.driftAmount += (wantDrift - this.driftAmount) * (1 - Math.exp(-(wantDrift ? 12 : 18) * dt));
     // Low grip softens tight high-speed turns; no second smoothing filter on yaw.
     const capped = THREE.MathUtils.clamp(yawRate,
       -T.laneYawAccel / Math.max(Math.abs(vf), 1.0),
        T.laneYawAccel / Math.max(Math.abs(vf), 1.0));
     if (vf === 0) yawRate = 0;
-    const driftYaw = yawRate + Math.sign(this.steer) * T.driftYawKick * steerAmt * this.driftAmount * Math.min(1, vf / 14);
+    const driftLimitYaw = Math.max(T.driftMaxYaw ?? 1.9, vf < 12 ? Math.abs(yawRate) : 0);
+    const driftYaw = THREE.MathUtils.clamp(yawRate + Math.sign(this.steer) * T.driftYawKick * steerAmt * this.driftAmount * Math.min(1, vf / 14), -driftLimitYaw, driftLimitYaw);
     yawRate = capped + (driftYaw - capped) * (this.driftAmount > 0.01 ? this.driftAmount : 0);
     this.yawRate = yawRate;
     const pf = this.forward;
@@ -100,7 +111,8 @@ export class Vehicle {
     const normalSlip = 0.30 * Math.sqrt(loose);
     if (this.driftAmount > 0.01) {
       const g = T.grip + (T.driftGrip - T.grip) * this.driftAmount;
-      vlat *= Math.exp(-g * dt);
+      if (!wantDrift && this.driftAmount < 0.02) this.driftAmount = 0;
+      vlat *= Math.exp(-(wantDrift ? g : Math.max(g, 18)) * dt);
     } else if (loose > 0 && Math.abs(vf) > 1) {
       vlat *= Math.exp(-T.grip * Math.max(0.35, 1 - loose * 0.65) * dt);
     } else vlat = 0;
@@ -114,7 +126,7 @@ export class Vehicle {
     this.vx = nf[0] * vf + lat[0] * vlat;
     this.vz = nf[1] * vf + lat[1] * vlat;
     if (driftHeld) {
-      const k = Math.exp(-1.2 * dt); this.vx *= k; this.vz *= k;
+      const k = Math.exp(-T.driftDrag * dt); this.vx *= k; this.vz *= k;
     }
     this.x += this.vx * dt; this.z += this.vz * dt;
     this.speed = vf;
@@ -125,24 +137,28 @@ export class Vehicle {
     const wantPitch = THREE.MathUtils.clamp(-acc * 0.0016 * Math.sqrt(T.rollScale), -0.035, 0.035);
     this.roll += (wantRoll - this.roll) * k;
     this.pitch += (wantPitch - this.pitch) * k;
-    this.wheelSpin += (vf / 0.368) * dt;
+    this.wheelSpin += (vf / this.dimensions.wheelRadius) * dt;
     this.collide(colliders);
     this.sync();
   }
   collide(colliders) {
     // Car as an oriented box (matches the 4.775 x 1.963 m body) tested against axis-aligned boxes and circles.
     // Nearby colliders come from a spatial hash built once on the collider array, so each check is O(1).
-    const grid = colliders.grid || buildGrid(colliders);
+    const customQuery = typeof colliders === 'function' ? colliders : this.collisionQuery;
+    const grid = customQuery ? null : (colliders.grid || buildGrid(colliders));
+    const d = this.dimensions;
     const f = this.forward;
     const fx = f[0], fz = f[1], rx = fz, rz = -fx; // right axis
-    const reach = Math.hypot(CAR_HALF_L, CAR_HALF_W) + 0.6;
-    const near = queryGrid(grid, this.x - reach, this.z - reach, this.x + reach, this.z + reach);
+    const reach = Math.hypot(d.length / 2, d.width / 2) + 0.6;
+    const near = customQuery
+        ? customQuery(this.x - reach, this.z - reach, this.x + reach, this.z + reach)
+        : queryGrid(grid, this.x - reach, this.z - reach, this.x + reach, this.z + reach);
     let impact = 0;
     for (let iter = 0; iter < 3; iter++) {
       let moved = false;
       for (let k = 0; k < near.length; k++) {
         const c = near[k];
-        const hit = c.type === 'circle' ? obbVsCircle(this.x, this.z, fx, fz, rx, rz, c) : obbVsAabb(this.x, this.z, fx, fz, rx, rz, c);
+        const hit = c.type === 'circle' ? obbVsCircle(this.x, this.z, fx, fz, rx, rz, c, d) : obbVsAabb(this.x, this.z, fx, fz, rx, rz, c, d);
         if (!hit) continue;
         const { nx, nz, pen } = hit;
         this.x += nx * pen; this.z += nz * pen; moved = true;
@@ -179,7 +195,7 @@ export class Vehicle {
 }
 
 // ---------- collision helpers ----------
-const CAR_HALF_L = 4.775 / 2, CAR_HALF_W = 1.963 / 2;
+const DEFAULT_DIMENSIONS = { length: 4.775, width: 1.963, wheelbase: 2.7, wheelRadius: 0.368 };
 const CELL = 8;
 
 export function buildGrid(colliders) {
@@ -201,7 +217,7 @@ export function buildGrid(colliders) {
 }
 
 const _near = [];
-function queryGrid(grid, x0, z0, x1, z1) {
+export function queryGrid(grid, x0, z0, x1, z1) {
   _near.length = 0;
   const t = ++grid.tick;
   const i0 = Math.floor(x0 / CELL), i1 = Math.floor(x1 / CELL), j0 = Math.floor(z0 / CELL), j1 = Math.floor(z1 / CELL);
@@ -214,7 +230,8 @@ function queryGrid(grid, x0, z0, x1, z1) {
 }
 
 // Separating-axis test: oriented car box vs axis-aligned box. Normal points from the obstacle toward the car.
-function obbVsAabb(cx, cz, fx, fz, rx, rz, b) {
+function obbVsAabb(cx, cz, fx, fz, rx, rz, b, d) {
+  const CAR_HALF_L = d.length / 2, CAR_HALF_W = d.width / 2;
   const dx = cx - b.x, dz = cz - b.z;
   let best = Infinity, bnx = 0, bnz = 0;
   // axes: world X, world Z, car forward, car right
@@ -233,7 +250,8 @@ function obbVsAabb(cx, cz, fx, fz, rx, rz, b) {
 }
 
 // Oriented car box vs circle. Normal points from the circle toward the car.
-function obbVsCircle(cx, cz, fx, fz, rx, rz, c) {
+function obbVsCircle(cx, cz, fx, fz, rx, rz, c, d) {
+  const CAR_HALF_L = d.length / 2, CAR_HALF_W = d.width / 2;
   const dx = c.x - cx, dz = c.z - cz;
   const lx = dx * rx + dz * rz, lz = dx * fx + dz * fz; // circle centre in car local (right, forward)
   const qx = Math.max(-CAR_HALF_W, Math.min(CAR_HALF_W, lx));

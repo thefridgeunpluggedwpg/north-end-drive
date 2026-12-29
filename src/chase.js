@@ -25,7 +25,7 @@ export class ChaseCamera {
     }
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
     const portrait = this.camera.aspect < 1;
-    const dist = this.dist + (portrait ? 0.8 : 0);
+    const dist = (CAMERA.distance ?? this.dist) + (portrait ? 0.8 : 0);
     // Keep the lens above the car: raising it also looks further down the road.
     const want = _want.set(v.x - fx * dist, CAMERA.height, v.z - fz * dist);
     let frac = 1;

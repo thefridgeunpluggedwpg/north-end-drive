@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buildSUV } from './car.js';
 import { skyTexture, radialSprite, plateTexture } from './textures.js';
 import { buildBlock, LAYOUT } from './block.js';
-import { Vehicle, buildGrid, TUNE } from './vehicle.js';
+import { Vehicle, buildGrid, queryGrid, TUNE } from './vehicle.js';
 import { ChaseCamera } from './chase.js';
 import { feel, mountFeel } from './feel.js';
 import { applyPolish } from './polish.js';
@@ -75,7 +75,11 @@ scene.add(carModel);
     carModel.add(halo);
   }
 }
-const vehicle = new Vehicle(carModel);
+const vehicle = new Vehicle(carModel, {
+  tune: TUNE,
+  dimensions: { length: 4.775, width: 1.963, wheelbase: 2.7, wheelRadius: 0.368 },
+  collisionQuery: (minX, minZ, maxX, maxZ) => queryGrid(colliders.grid, minX, minZ, maxX, maxZ),
+});
 const chase = new ChaseCamera(camera);
 
 // contact shadow blob under the car
@@ -243,15 +247,14 @@ function readInput(dt = 1 / 60) {
   // quicker back to centre). Touch and thumbstick stay linear and direct.
   if (stickPointer !== null || touch.steer) { steer = touch.steer; keySteer = steer; }
   else {
-    const ss = Math.min(2.5, Math.max(0.4, TUNE.steerRate / 3.6)); // follows the Feel steering speed
     const releasing = steer === 0 || steer * keySteer < 0;
-    const rate = (releasing ? 20.0 : 12.0) * ss; // ~0.2 s in, ~0.13 s back to centre
+    const rate = TUNE.keySteerRate * (releasing ? 1.5 : 1); // follows the Steering dial
     keySteer += (steer - keySteer) * (1 - Math.exp(-rate * (dt || 0)));
     if (steer === 0 && Math.abs(keySteer) < 0.01) keySteer = 0;
     steer = keySteer;
   }
   { // keyboard throttle / brake ramp; releasing drops immediately
-    const k = 1 - Math.exp(-14.0 * (dt || 0));
+    const k = 1 - Math.exp(-TUNE.keyThrottleRate * (dt || 0));
     keyThrottle = throttle > keyThrottle ? keyThrottle + (throttle - keyThrottle) * k : throttle;
     keyBrake = brake > keyBrake ? keyBrake + (brake - keyBrake) * k : brake;
     throttle = keyThrottle; brake = keyBrake;
