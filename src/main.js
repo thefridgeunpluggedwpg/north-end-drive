@@ -4,6 +4,7 @@ import { skyTexture, radialSprite, plateTexture } from './textures.js';
 import { buildBlock, LAYOUT } from './block.js';
 import { Vehicle, buildGrid } from './vehicle.js';
 import { ChaseCamera } from './chase.js';
+import { feel, mountFeel } from './feel.js';
 import { applyPolish } from './polish.js';
 import { buildNeighbourhood } from './neighbourhood.js';
 
@@ -133,6 +134,10 @@ function renderFrame() {
 const keys = new Set();
 const touch = { steer: 0, throttle: 0, brake: 0, drift: 0 };
 addEventListener('keydown', (e) => {
+  if (feel.open) {
+    if (e.code === 'Space' && e.target.tagName !== 'BUTTON') e.preventDefault();
+    return;
+  }
   keys.add(e.code);
   if (e.code === 'KeyR') resetCar();
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
@@ -145,7 +150,7 @@ if (isTouch || params.get('touch') === '1') { touchUI.hidden = false; document.b
 // analog thumbstick: the cap follows the thumb inside the round pad; horizontal deflection steers
 const stick = document.getElementById('stick'), stickCap = document.getElementById('stick-cap');
 let stickPointer = null;
-const STICK_DEADZONE = 0.12, STICK_FULL = 0.85; // full lock reached before the rim
+const STICK_DEADZONE = 0.06, STICK_FULL = 0.85; // full lock reached before the rim
 function stickMove(e) {
   const rect = stick.getBoundingClientRect();
   const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
@@ -157,7 +162,7 @@ function stickMove(e) {
   let nx = dx / radius; // -1..1
   const mag = Math.abs(nx);
   let v = mag <= STICK_DEADZONE ? 0 : (mag - STICK_DEADZONE) / (STICK_FULL - STICK_DEADZONE);
-  v = Math.pow(Math.min(1, v), 1.35); // gentler response to small thumb movements
+  v = Math.min(1, v); // linear response outside the small centre deadzone
   touch.steer = Math.sign(nx) * v;
   stick.classList.toggle('active', true);
 }
@@ -177,29 +182,72 @@ const stickRelease = (e) => {
   stick.classList.remove('active');
 };
 stick.addEventListener('pointerup', stickRelease); stick.addEventListener('pointercancel', stickRelease); stick.addEventListener('lostpointercapture', stickRelease);
+const pedalReleases = [];
 for (const [id, key] of [['gas', 'throttle'], ['brake', 'brake'], ['drift', 'drift']]) {
   const el = document.getElementById(id);
-  const on = (e) => { e.preventDefault(); el.classList.add('down'); touch[key] = 1; try { el.setPointerCapture(e.pointerId); } catch {} };
-  const off = () => { el.classList.remove('down'); touch[key] = 0; };
-  el.addEventListener('pointerdown', on); el.addEventListener('pointerup', off); el.addEventListener('pointercancel', off); el.addEventListener('lostpointercapture', off);
+  const analog = key !== 'drift';
+  const label = el.querySelector('span');
+  const original = label ? label.textContent : '';
+  let pointer = null, rect = null;
+  const set = (e) => {
+    if (!analog) { touch[key] = 1; return; }
+    const r = rect || el.getBoundingClientRect();
+    // Bottom of the pedal is a light press; the top is full pressure.
+    const p = THREE.MathUtils.clamp((r.bottom - e.clientY) / Math.max(1, r.height), 0, 1);
+    const amount = 0.15 + 0.85 * THREE.MathUtils.clamp((p - 0.08) / 0.80, 0, 1);
+    touch[key] = amount;
+    show(amount);
+  };
+  const show = (n) => {
+    if (!analog) return;
+    el.style.setProperty('--pressure', n.toFixed(3));
+    label.textContent = pointer !== null ? Math.round(n * 100) + '%' : original;
+  };
+  const release = () => {
+    pointer = null; rect = null; el.classList.remove('down'); touch[key] = 0; show(0);
+  };
+  pedalReleases.push(release);
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (feel.open || pointer !== null) return;
+    pointer = e.pointerId;
+    rect = el.getBoundingClientRect();
+    el.classList.add('down');
+    set(e);
+    try { el.setPointerCapture(e.pointerId); } catch {}
+  });
+  el.addEventListener('pointermove', (e) => { if (e.pointerId === pointer && analog) set(e); });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    el.addEventListener(type, (e) => { if (e.pointerId === pointer) release(); });
+  }
 }
+function clearControls() {
+  keys.clear();
+  pedalReleases.forEach(release => release());
+  stickPointer = null; touch.steer = 0;
+  stickCap.style.transform = 'translate(0px, 0px)';
+  stick.classList.remove('active');
+}
+addEventListener('blur', clearControls);
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearControls(); });
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
-let keySteer = 0, frameDt = 1 / 60;
-function readInput() {
+let keyThrottle = 0, keyBrake = 0;
+function readInput(dt = 1 / 60) {
   let steer = 0, throttle = 0, brake = 0;
   if (keys.has('ArrowLeft') || keys.has('KeyA')) steer -= 1;
   if (keys.has('ArrowRight') || keys.has('KeyD')) steer += 1;
   if (keys.has('ArrowUp') || keys.has('KeyW')) throttle = 1;
   if (keys.has('ArrowDown') || keys.has('KeyS')) brake = 1;
-  if (touch.steer) { steer = touch.steer; keySteer = steer; }
-  else {
-    // progressive ramp: a quick tap gives a small, smooth correction instead of a jerk
-    const rate = steer === 0 ? 10.0 : (steer * keySteer < 0 ? 8.0 : 4.5);
-    keySteer += (steer - keySteer) * (1 - Math.exp(-rate * frameDt));
-    if (steer === 0 && Math.abs(keySteer) < 0.01) keySteer = 0;
-    steer = keySteer;
-  }
+  // Send the input straight to the vehicle; steering speed is the only steering smoothing.
+  if (stickPointer !== null || touch.steer) steer = touch.steer;
+  if (feel.precise()) {
+    // Precise: keyboard pedals build gradually; releasing them cuts power immediately.
+    const ramp = (dt || 0) * 1.8;
+    keyThrottle = throttle ? Math.min(throttle, keyThrottle + ramp) : 0;
+    keyBrake = brake ? Math.min(brake, keyBrake + dt * 3) : 0;
+    throttle = keyThrottle; brake = keyBrake;
+  } else { keyThrottle = throttle; keyBrake = brake; }
   throttle = Math.max(throttle, touch.throttle); brake = Math.max(brake, touch.brake);
   const drift = (keys.has('Space') || touch.drift) ? 1 : 0;
   if (autopilot.override) return autopilot.override;
@@ -304,7 +352,7 @@ if (params.get('clay') === '1') {
 }
 
 // ---------- loop ----------
-const timer = new THREE.Timer(); timer.connect(document);
+let lastFrameTime = performance.now();
 let shadowDirty = true, lastShadowPos = new THREE.Vector3(999, 0, 999);
 let fpsAcc = 0, fpsN = 0, govTimer = 0;
 const speedEl = document.getElementById('speed');
@@ -317,14 +365,21 @@ let prevHit = 0;
 
 resetCar();
 function frame(forcedDt, draw = true) {
-  timer.update();
-  const dt = forcedDt ?? Math.min(Math.max(timer.getDelta(), 0), 0.05);
-  frameDt = dt;
-  autopilotStep(dt);
-  const input = readInput();
-  // fixed physics substeps for stability
-  const steps = 2, h = dt / steps;
-  for (let i = 0; i < steps; i++) vehicle.update(h, input, colliders);
+  const now = performance.now();
+  let dt = forcedDt ?? Math.max(0, (now - lastFrameTime) / 1000);
+  if (forcedDt === undefined) {
+    lastFrameTime = now;
+    // A suspended tab or phone should resume without jumping; ordinary slow frames keep real time.
+    if (dt > 1 || document.hidden) dt = 0;
+  }
+  if (feel.open) dt = 0;
+  if (dt > 0) {
+    autopilotStep(dt);
+    const input = readInput(dt);
+    // Equal substeps of at most 1/120 s cover the entire elapsed time.
+    const steps = Math.max(1, Math.ceil(dt * 120 - 1e-8)), h = dt / steps;
+    for (let i = 0; i < steps; i++) vehicle.update(h, input, colliders);
+  }
 
   if (fixed && fixedCams[fixed]) {
     camera.position.set(...fixedCams[fixed].pos); camera.lookAt(...fixedCams[fixed].look);
@@ -341,7 +396,7 @@ function frame(forcedDt, draw = true) {
   if (!(fixed && fixedCams[fixed])) {
     const base = innerHeight > innerWidth ? 68 : 55;
     const t = Math.min(1, Math.abs(vehicle.speed) / 34);
-    const wantFov = base + 10 * t * t * (3 - 2 * t);
+    const wantFov = base + (feel.isStable() ? 0 : 10) * t * t * (3 - 2 * t);
     fovNow += (wantFov - fovNow) * (1 - Math.exp(-3.5 * dt));
     if (Math.abs(camera.fov - fovNow) > 0.02) { camera.fov = fovNow; camera.updateProjectionMatrix(); }
   }
@@ -448,6 +503,8 @@ addEventListener('orientationchange', scheduleResize);
 if (screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener('change', scheduleResize);
 if (window.visualViewport) visualViewport.addEventListener('resize', onResize);
 
+mountFeel((open) => { clearControls(); if (!open) lastFrameTime = performance.now(); });
+document.addEventListener('visibilitychange', () => { lastFrameTime = performance.now(); });
 Object.defineProperties(window, { pixelRatio: { get: () => pixelRatio }, shadowRedraws: { get: () => shadowRedraws } });
 Object.assign(window, { renderer, scene, camera, vehicle, block, hood, chase, autopilot, stats, resetCar, quality });
 document.getElementById('loading').hidden = true; window.__ready = true;
