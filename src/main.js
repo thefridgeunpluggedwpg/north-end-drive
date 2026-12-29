@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buildSUV } from './car.js';
 import { skyTexture, radialSprite, plateTexture } from './textures.js';
 import { buildBlock, LAYOUT } from './block.js';
-import { Vehicle, buildGrid } from './vehicle.js';
+import { Vehicle, buildGrid, TUNE } from './vehicle.js';
 import { ChaseCamera } from './chase.js';
 import { feel, mountFeel } from './feel.js';
 import { applyPolish } from './polish.js';
@@ -37,7 +37,7 @@ const camera = new THREE.PerspectiveCamera(innerHeight > innerWidth ? 68 : 55, i
 // late-afternoon sun, low and warm
 const sun = new THREE.DirectionalLight(0xffc890, 3.4);
 sun.position.set(-45, 30, 22); sun.castShadow = true;
-const SM = low ? 1024 : 2048;
+const SM = low ? 1024 : 1536;
 sun.shadow.mapSize.set(SM, SM);
 Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 1, far: 160 });
 sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.035;
@@ -232,22 +232,30 @@ addEventListener('blur', clearControls);
 document.addEventListener('visibilitychange', () => { if (document.hidden) clearControls(); });
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
-let keyThrottle = 0, keyBrake = 0;
+let keySteer = 0, keyThrottle = 0, keyBrake = 0;
 function readInput(dt = 1 / 60) {
   let steer = 0, throttle = 0, brake = 0;
   if (keys.has('ArrowLeft') || keys.has('KeyA')) steer -= 1;
   if (keys.has('ArrowRight') || keys.has('KeyD')) steer += 1;
   if (keys.has('ArrowUp') || keys.has('KeyW')) throttle = 1;
   if (keys.has('ArrowDown') || keys.has('KeyS')) brake = 1;
-  // Send the input straight to the vehicle; steering speed is the only steering smoothing.
-  if (stickPointer !== null || touch.steer) steer = touch.steer;
-  if (feel.precise()) {
-    // Precise: keyboard pedals build gradually; releasing them cuts power immediately.
-    const ramp = (dt || 0) * 1.8;
-    keyThrottle = throttle ? Math.min(throttle, keyThrottle + ramp) : 0;
-    keyBrake = brake ? Math.min(brake, keyBrake + dt * 3) : 0;
+  // Keyboard only: smooth ramp (about 0.2 s to full lock at the default steering speed,
+  // quicker back to centre). Touch and thumbstick stay linear and direct.
+  if (stickPointer !== null || touch.steer) { steer = touch.steer; keySteer = steer; }
+  else {
+    const ss = Math.min(2.5, Math.max(0.4, TUNE.steerRate / 3.6)); // follows the Feel steering speed
+    const releasing = steer === 0 || steer * keySteer < 0;
+    const rate = (releasing ? 20.0 : 12.0) * ss; // ~0.2 s in, ~0.13 s back to centre
+    keySteer += (steer - keySteer) * (1 - Math.exp(-rate * (dt || 0)));
+    if (steer === 0 && Math.abs(keySteer) < 0.01) keySteer = 0;
+    steer = keySteer;
+  }
+  { // keyboard throttle / brake ramp; releasing drops immediately
+    const k = 1 - Math.exp(-14.0 * (dt || 0));
+    keyThrottle = throttle > keyThrottle ? keyThrottle + (throttle - keyThrottle) * k : throttle;
+    keyBrake = brake > keyBrake ? keyBrake + (brake - keyBrake) * k : brake;
     throttle = keyThrottle; brake = keyBrake;
-  } else { keyThrottle = throttle; keyBrake = brake; }
+  }
   throttle = Math.max(throttle, touch.throttle); brake = Math.max(brake, touch.brake);
   const drift = (keys.has('Space') || touch.drift) ? 1 : 0;
   if (autopilot.override) return autopilot.override;
@@ -299,7 +307,7 @@ colliders.push({ type: 'box', kind: 'perimeter', x: 0, z: BZ, hw: BX + 2, hd: 1 
 }
 buildGrid(colliders); // spatial hash for O(1) nearby-collider lookups
 
-function resetCar() { vehicle.reset(2.2, -44, 0); chase.snap(vehicle); shadowDirty = true; }
+function resetCar() { vehicle.reset(2.2, -44, 0); physAcc = 0; savePrevPose(); applyRenderPose(1); chase.snap(renderView); shadowDirty = true; }
 document.getElementById('reset').addEventListener('click', (e) => { resetCar(); e.currentTarget.blur(); });
 const qBtn = document.getElementById('quality');
 qBtn.textContent = 'Detail: ' + (low ? 'low' : 'high');
@@ -363,6 +371,29 @@ let shadowRedraws = 0;
 const stats = { frames: 0, fps: 0, minFps: 999, collisions: 0 };
 let prevHit = 0;
 
+const PHYS_H = 1 / 60;
+let physAcc = 0;
+const prevPose = { x: 0, z: 0, heading: 0, roll: 0, pitch: 0, wheelSpin: 0, steer: 0 };
+function savePrevPose() {
+  prevPose.x = vehicle.x; prevPose.z = vehicle.z; prevPose.heading = vehicle.heading;
+  prevPose.roll = vehicle.roll || 0; prevPose.pitch = vehicle.pitch || 0;
+  prevPose.wheelSpin = vehicle.wheelSpin; prevPose.steer = vehicle.steer;
+}
+const renderView = { x: 0, z: 0, heading: 0, speed: 0, hit: 0, get forward() { return [Math.sin(this.heading), Math.cos(this.heading)]; } };
+function applyRenderPose(a) {
+  let dh = vehicle.heading - prevPose.heading;
+  while (dh > Math.PI) dh -= Math.PI * 2; while (dh < -Math.PI) dh += Math.PI * 2;
+  const x = prevPose.x + (vehicle.x - prevPose.x) * a, z = prevPose.z + (vehicle.z - prevPose.z) * a;
+  const h = prevPose.heading + dh * a;
+  renderView.x = x; renderView.z = z; renderView.heading = h; renderView.speed = vehicle.speed; renderView.hit = vehicle.hit;
+  const m = vehicle.model;
+  m.position.set(x, 0, z);
+  m.rotation.set(prevPose.pitch + ((vehicle.pitch || 0) - prevPose.pitch) * a, h, prevPose.roll + ((vehicle.roll || 0) - prevPose.roll) * a, 'YXZ');
+  for (const w of (m.userData.wheels || [])) {
+    w.spin.rotation.x = prevPose.wheelSpin + (vehicle.wheelSpin - prevPose.wheelSpin) * a;
+    if (w.front) w.pivot.rotation.y = prevPose.steer + (vehicle.steer - prevPose.steer) * a;
+  }
+}
 resetCar();
 function frame(forcedDt, draw = true) {
   const now = performance.now();
@@ -370,26 +401,35 @@ function frame(forcedDt, draw = true) {
   if (forcedDt === undefined) {
     lastFrameTime = now;
     // A suspended tab or phone should resume without jumping; ordinary slow frames keep real time.
-    if (dt > 1 || document.hidden) dt = 0;
+    if (document.hidden) dt = 0; else dt = Math.min(dt, 0.25);
   }
   if (feel.open) dt = 0;
+  let alpha = 1;
   if (dt > 0) {
     autopilotStep(dt);
     const input = readInput(dt);
-    // Equal substeps of at most 1/120 s cover the entire elapsed time.
-    const steps = Math.max(1, Math.ceil(dt * 120 - 1e-8)), h = dt / steps;
-    for (let i = 0; i < steps; i++) vehicle.update(h, input, colliders);
+    // Fixed 1/60 s physics steps; at most 4 per frame so a slow frame can't snowball into a longer one.
+    physAcc += Math.min(dt, 4 * PHYS_H);
+    let steps = 0;
+    while (physAcc >= PHYS_H - 1e-9 && steps < 4) {
+      savePrevPose();
+      vehicle.update(PHYS_H, input, colliders);
+      physAcc -= PHYS_H; steps++;
+    }
+    if (physAcc > PHYS_H) physAcc = PHYS_H;
+    alpha = Math.min(1, Math.max(0, physAcc / PHYS_H));
   }
+  applyRenderPose(alpha);
 
   if (fixed && fixedCams[fixed]) {
     camera.position.set(...fixedCams[fixed].pos); camera.lookAt(...fixedCams[fixed].look);
   } else {
-    chase.update(dt, vehicle, block.occluders);
+    chase.update(dt, renderView, block.occluders);
   }
   if (vehicle.hit && !prevHit) stats.collisions++;
   prevHit = vehicle.hit; vehicle.hit = 0;
 
-  blob.position.set(vehicle.x, 0.015, vehicle.z); blob.rotation.z = -vehicle.heading;
+  blob.position.set(renderView.x, 0.015, renderView.z); blob.rotation.z = -renderView.heading;
   updateSmoke(dt);
 
   // speed-based FOV: widens up to +10 deg at top speed for a sense of pace
@@ -402,7 +442,7 @@ function frame(forcedDt, draw = true) {
   }
 
   // sun shadow frustum follows the car; redraw static shadows only when the car moved enough
-  if (vehicle.model.position.distanceTo(lastShadowPos) > (low ? 0.35 : 0.08)) {
+  if (vehicle.model.position.distanceTo(lastShadowPos) > (low ? 0.35 : 0.2)) {
     sun.position.set(vehicle.x - 45, 30, vehicle.z + 22); sun.target.position.set(vehicle.x, 0, vehicle.z);
     shadowDirty = true; lastShadowPos.copy(vehicle.model.position);
   }
@@ -429,6 +469,7 @@ renderer.setAnimationLoop(() => { if (!window.__manual) frame(); });
 // deterministic stepping for automated tests: window.sim(seconds, input)
 window.sim = (seconds, input = null, step = 1 / 60) => { autopilot.override = input; window.__manual = true; const n = Math.round(seconds / step); for (let i = 0; i < n; i++) frame(step, false); };
 window.draw = () => { renderer.shadowMap.needsUpdate = true; renderFrame(); };
+window.__tick = (dt) => { window.__manual = true; frame(dt, false); };
 
 
 // ---------- full screen toggle (same riveted tag as Reset/Detail) ----------
