@@ -1,5 +1,5 @@
 // North End Drive offline cache. Network-first keeps published updates current; cache serves offline play.
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const CACHE = 'north-end-drive-v' + VERSION;
 const ASSETS = [
   "./",
@@ -20,6 +20,8 @@ const ASSETS = [
   "./src/sky.js",
   "./src/vista.js",
   "./src/roofs.js",
+  "./src/placement.js",
+  "./src/placement-check.js",
   "./src/boundary.js",
   "./vendor/addons/environments/RoomEnvironment.js",
   "./vendor/addons/postprocessing/EffectComposer.js",

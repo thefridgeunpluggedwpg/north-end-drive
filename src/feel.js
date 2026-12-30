@@ -17,7 +17,7 @@ function save(){try{localStorage.setItem(KEY,JSON.stringify(state));}catch{}}
 apply();
 
 export const feel={open:false,isStable:()=>CAMERA.stable,throttle:()=>100,precise:()=>false};
-export function feelText(){return 'NED 1.3.1 | '+DIALS.map(([k,label])=>label+'='+Math.round(state[k])).join(' | ');}
+export function feelText(){return 'NED 1.3.2 | '+DIALS.map(([k,label])=>label+'='+Math.round(state[k])).join(' | ');}
 
 export function mountFeel(onToggle=()=>{}) {
   const gear = document.createElement('button');
